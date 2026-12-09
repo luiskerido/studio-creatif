@@ -1,0 +1,140 @@
+import { useEffect, useRef } from "react";
+import { ImageAtelier } from "./components/ImageAtelier";
+import { PlaceholderAtelier } from "./components/PlaceholderAtelier";
+import type { AtelierId } from "./lib/types";
+import { listProjects } from "./lib/api";
+import { useStudio } from "./state/store";
+
+const ATELIERS: { id: AtelierId; label: string }[] = [
+  { id: "image", label: "Image" },
+  { id: "vector", label: "Vecteur" },
+  { id: "video", label: "Vidéo" },
+  { id: "three-d", label: "3D" },
+  { id: "animation", label: "Animation" },
+];
+
+export default function App() {
+  const atelier = useStudio((s) => s.atelier);
+  const setAtelier = useStudio((s) => s.setAtelier);
+  const name = useStudio((s) => s.name);
+  const setName = useStudio((s) => s.setName);
+  const status = useStudio((s) => s.status);
+  const engineLabel = useStudio((s) => s.engineLabel);
+  const cuda = useStudio((s) => s.cuda);
+  const probeEngine = useStudio((s) => s.probeEngine);
+  const save = useStudio((s) => s.save);
+  const open = useStudio((s) => s.open);
+  const newProject = useStudio((s) => s.newProject);
+  const importImageFile = useStudio((s) => s.importImageFile);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void probeEngine();
+    const id = window.setInterval(() => void probeEngine(), 15000);
+    return () => window.clearInterval(id);
+  }, [probeEngine]);
+
+  const openExisting = async () => {
+    try {
+      const data = await listProjects();
+      const projects = data.projects as { id: string; name: string }[];
+      if (!projects.length) {
+        useStudio.getState().setStatus("Aucun projet sauvé pour l’instant");
+        return;
+      }
+      const choice = window.prompt(
+        `Projets disponibles:\n${projects.map((p) => p.id).join("\n")}\n\nEntrez l’id :`,
+        projects[0].id,
+      );
+      if (choice) await open(choice);
+    } catch (e) {
+      useStudio
+        .getState()
+        .setStatus(e instanceof Error ? e.message : "Ouverture impossible");
+    }
+  };
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden />
+          <div>
+            <div className="brand-name">Studio Créatif</div>
+            <input
+              aria-label="Nom du projet"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "var(--ink-muted)",
+                padding: 0,
+                width: 160,
+                fontSize: 12,
+              }}
+            />
+          </div>
+        </div>
+
+        <nav className="atelier-tabs" aria-label="Ateliers">
+          {ATELIERS.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              className={`tab${atelier === a.id ? " active" : ""}`}
+              onClick={() => setAtelier(a.id)}
+            >
+              {a.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="top-actions">
+          <button type="button" className="btn" onClick={newProject}>
+            Nouveau
+          </button>
+          <button type="button" className="btn" onClick={() => void openExisting()}>
+            Ouvrir
+          </button>
+          <button type="button" className="btn" onClick={() => void save()}>
+            Sauver
+          </button>
+          <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
+            Importer
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void importImageFile(file);
+              e.target.value = "";
+            }}
+          />
+        </div>
+      </header>
+
+      <main style={{ minHeight: 0 }}>
+        {atelier === "image" ? (
+          <ImageAtelier />
+        ) : (
+          <PlaceholderAtelier id={atelier} />
+        )}
+      </main>
+
+      <footer className="status">
+        <span>
+          <span className={`dot${engineLabel !== "hors ligne" && engineLabel !== "—" ? " ok" : ""}`} />
+          <strong>{status}</strong>
+        </span>
+        <span className="meta">
+          Moteur {engineLabel}
+          {cuda ? " · CUDA" : " · CPU/procédural"}
+        </span>
+      </footer>
+    </div>
+  );
+}

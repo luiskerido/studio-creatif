@@ -1,0 +1,55 @@
+:root {
+  --bg-app: #101218;
+  --bg-panel: #181b24;
+  --bg-panel-2: #1f2430;
+  --bg-canvas: #0b0c10;
+  --paper: #e7e1d4;
+  --ink: #f2eee6;
+  --ink-muted: #9aa1b2;
+  --line: #2c3342;
+  --accent: #e2a336;
+  --accent-ink: #1a1204;
+  --danger: #d4564e;
+  --ok: #5faf7a;
+  --radius: 6px;
+  --font: "Public Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", "Consolas", monospace;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font);
+  background: var(--bg-app);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
