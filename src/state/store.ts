@@ -657,6 +657,7 @@ export const useStudio = create<StudioStore>((set, get) => ({
         grain: "Grain",
         straighten_cw: "Redressé +2°",
         straighten_ccw: "Redressé −2°",
+        denoise: "Bruit réduit (local)",
       };
       set({ status: labels[op] });
     } catch (e) {

@@ -117,7 +117,8 @@ export type TransformOp =
   | "vignette"
   | "grain"
   | "straighten_cw"
-  | "straighten_ccw";
+  | "straighten_ccw"
+  | "denoise";
 
 export async function transformImage(
   dataUrl: string,
@@ -152,6 +153,36 @@ export async function upscaleImage(
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || "Upscale impossible");
+  }
+  const size = res.headers.get("X-Studio-Size");
+  let width: number | undefined;
+  let height: number | undefined;
+  if (size?.includes("x")) {
+    const [w, h] = size.split("x").map(Number);
+    width = w;
+    height = h;
+  }
+  const meta = decodeMeta(res.headers.get("X-Studio-Meta"));
+  return {
+    dataUrl: await blobToDataUrl(await res.blob()),
+    width,
+    height,
+    note: typeof meta?.note === "string" ? meta.note : undefined,
+  };
+}
+
+export async function restoreImage(
+  dataUrl: string,
+  strength = 0.55,
+): Promise<{ dataUrl: string; width?: number; height?: number; note?: string }> {
+  const res = await fetch(`${API}/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image_b64: dataUrl, strength }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Restauration impossible");
   }
   const size = res.headers.get("X-Studio-Size");
   let width: number | undefined;

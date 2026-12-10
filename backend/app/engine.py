@@ -25,6 +25,7 @@ TransformOp = Literal[
     "grain",
     "straighten_cw",
     "straighten_ccw",
+    "denoise",
 ]
 
 Mode = Literal["txt2img", "img2img", "inpaint"]
@@ -579,6 +580,48 @@ def transform_image(img: Image.Image, *, op: TransformOp) -> Image.Image:
     if op == "upscale_2x":
         w, h = out.size
         return out.resize((w * 2, h * 2), Image.Resampling.LANCZOS)
+    if op == "desaturate":
+        gray = ImageOps.grayscale(out).convert("RGBA")
+        gray.putalpha(out.getchannel("A"))
+        return gray
+    if op == "blur":
+        return out.filter(ImageFilter.GaussianBlur(radius=2.5))
+    if op == "sharpen":
+        return apply_effects(out, sharpen=0.7)
+    if op == "vignette":
+        return apply_effects(out, vignette=0.55)
+    if op == "grain":
+        return apply_effects(out, grain=0.45)
+    if op == "straighten_cw":
+        return out.rotate(-2, expand=True, resample=Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
+    if op == "straighten_ccw":
+        return out.rotate(2, expand=True, resample=Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
+    if op == "denoise":
+        return restore_denoise(out, strength=0.55)
+    return out
+
+
+def restore_denoise(img: Image.Image, *, strength: float = 0.55) -> Image.Image:
+    """Réduction de bruit locale (médiane + mélange) — sans cloud."""
+    strength = max(0.0, min(float(strength), 1.0))
+    src = img.convert("RGBA")
+    alpha = src.getchannel("A")
+    rgb = src.convert("RGB")
+    # Médiane 3×3 (léger) ou 5×5 (fort)
+    size = 3 if strength < 0.7 else 5
+    cleaned = rgb.filter(ImageFilter.MedianFilter(size=size))
+    # Léger lissage pour le résidu haute fréquence
+    cleaned = cleaned.filter(ImageFilter.SMOOTH)
+    if strength < 0.05:
+        out = rgb
+    else:
+        out = Image.blend(rgb, cleaned, strength)
+    # Petite netteté pour ne pas « savonner » trop
+    if strength > 0.25:
+        out = ImageEnhance.Sharpness(out).enhance(1.0 + 0.15 * strength)
+    result = out.convert("RGBA")
+    result.putalpha(alpha)
+    return result
 
 
 def upscale_studio_image(
@@ -604,20 +647,19 @@ def upscale_studio_image(
         "height": out.size[1],
         "note": note or "Upscale Lanczos 2× (local, sans modèle IA).",
     }
-    if op == "desaturate":
-        gray = ImageOps.grayscale(out).convert("RGBA")
-        gray.putalpha(out.getchannel("A"))
-        return gray
-    if op == "blur":
-        return out.filter(ImageFilter.GaussianBlur(radius=2.5))
-    if op == "sharpen":
-        return apply_effects(out, sharpen=0.7)
-    if op == "vignette":
-        return apply_effects(out, vignette=0.55)
-    if op == "grain":
-        return apply_effects(out, grain=0.45)
-    if op == "straighten_cw":
-        return out.rotate(-2, expand=True, resample=Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
-    if op == "straighten_ccw":
-        return out.rotate(2, expand=True, resample=Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
-    return out
+
+
+def restore_studio_image(
+    img: Image.Image,
+    *,
+    strength: float = 0.55,
+) -> tuple[Image.Image, dict]:
+    """Restauration légère / denoise 100 % local (Pillow)."""
+    out = restore_denoise(img, strength=strength)
+    return out, {
+        "engine": "studio-denoise",
+        "width": out.size[0],
+        "height": out.size[1],
+        "strength": max(0.0, min(float(strength), 1.0)),
+        "note": "Denoise local (médiane) — pas de modèle IA cloud.",
+    }

@@ -32,6 +32,7 @@ from .engine import (
     image_to_png_bytes,
     transform_image,
     upscale_studio_image,
+    restore_studio_image,
 )
 from .model_catalog import list_models
 
@@ -215,6 +216,7 @@ class TransformRequest(BaseModel):
         "grain",
         "straighten_cw",
         "straighten_ccw",
+        "denoise",
     ]
 
 
@@ -246,6 +248,27 @@ def upscale(body: UpscaleRequest):
         out, meta = upscale_studio_image(img, prefer_ai=body.prefer_ai)
     except Exception as exc:
         raise HTTPException(503, str(exc)) from exc
+    return Response(
+        content=image_to_png_bytes(out),
+        media_type="image/png",
+        headers={
+            "X-Studio-Size": f"{out.size[0]}x{out.size[1]}",
+            "X-Studio-Meta": base64.b64encode(json.dumps(meta).encode()).decode(),
+        },
+    )
+
+
+class RestoreRequest(BaseModel):
+    image_b64: str
+    strength: float = Field(0.55, ge=0, le=1)
+
+
+@app.post("/restore")
+def restore(body: RestoreRequest):
+    """Denoise / restauration légère 100 % locale."""
+    raw = base64.b64decode(body.image_b64.split(",")[-1])
+    img = decode_image(raw)
+    out, meta = restore_studio_image(img, strength=body.strength)
     return Response(
         content=image_to_png_bytes(out),
         media_type="image/png",

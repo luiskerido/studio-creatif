@@ -38,7 +38,7 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 
 - [x] Variantes (N seeds) dans l’atelier image
 - [x] Upscale IA 2× (RealESRGAN via Comfy, fallback Lanczos)
-- Restauration / denoise dédié
+- [x] Restauration / denoise local (bouton Nettoyer)
 - Raccourcis pro / workspaces
 
 ## Branche diffusion GPU

@@ -26,6 +26,7 @@ const TRANSFORM_OPS = [
   { op: "straighten_ccw" as const, label: "−2°", help: "Redresser antihoraire." },
   { op: "straighten_cw" as const, label: "+2°", help: "Redresser horaire." },
   { op: "upscale_2x" as const, label: "2×", help: "Agrandir 2× (Lanczos, toujours local)." },
+  { op: "denoise" as const, label: "Nettoyer", help: "Réduire le grain / bruit (filtre local, pas de cloud)." },
   { op: "sharpen" as const, label: "Netteté", help: "Renforcer les détails." },
   { op: "vignette" as const, label: "Vignette", help: "Assombrir les bords." },
   { op: "grain" as const, label: "Grain", help: "Grain film léger." },
