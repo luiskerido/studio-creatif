@@ -290,6 +290,66 @@ export async function loadProject(id: string) {
   return res.json();
 }
 
+export type VideoHandoff = {
+  id: string;
+  project: string;
+  notes: string;
+  image: string;
+};
+
+export async function listVideoHandoffs(): Promise<{
+  handoffs: VideoHandoff[];
+  ffmpeg: boolean;
+}> {
+  const res = await fetch(`${API}/handoffs/video`);
+  if (!res.ok) throw new Error("Handoffs vidéo indisponibles");
+  return res.json();
+}
+
+/** Charge une image disque via le moteur (chemin handoff). */
+export async function fetchHandoffImage(filePath: string): Promise<string> {
+  const res = await fetch(
+    `${API}/handoffs/file?path=${encodeURIComponent(filePath)}`,
+  );
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Image handoff illisible");
+  }
+  return blobToDataUrl(await res.blob());
+}
+
+export async function renderVideoClip(params: {
+  clips: { image_b64: string; duration: number }[];
+  width?: number;
+  height?: number;
+  fps?: number;
+}): Promise<{ blob: Blob; meta: Record<string, unknown> | null }> {
+  const res = await fetch(`${API}/video/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      clips: params.clips,
+      width: params.width ?? 1280,
+      height: params.height ?? 720,
+      fps: params.fps ?? 24,
+    }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Export vidéo impossible");
+  }
+  let meta: Record<string, unknown> | null = null;
+  const header = res.headers.get("X-Studio-Meta");
+  if (header) {
+    try {
+      meta = JSON.parse(atob(header));
+    } catch {
+      meta = null;
+    }
+  }
+  return { blob: await res.blob(), meta };
+}
+
 export async function exportHandoff(params: {
   kind: "video" | "3d";
   dataUrl: string;

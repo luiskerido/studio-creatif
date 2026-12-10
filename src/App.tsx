@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { ImageAtelier } from "./components/ImageAtelier";
 import { PlaceholderAtelier } from "./components/PlaceholderAtelier";
 import { VectorAtelier } from "./components/VectorAtelier";
+import { VideoAtelier } from "./components/VideoAtelier";
 import { WithHelp } from "./components/HelpPin";
 import { KeyboardShortcuts } from "./components/KeyboardShortcuts";
 import type { AtelierId } from "./lib/types";
@@ -18,7 +19,7 @@ const ATELIERS: { id: AtelierId; label: string; help: string }[] = [
   {
     id: "video",
     label: "Vidéo",
-    help: "Atelier vidéo courte — prévu plus tard. Utilisez « Prêt vidéo » depuis Image.",
+    help: "Atelier vidéo : timeline stills, handoffs, export MP4 local.",
   },
   {
     id: "three-d",
@@ -151,6 +152,8 @@ export default function App() {
           <ImageAtelier />
         ) : atelier === "vector" ? (
           <VectorAtelier />
+        ) : atelier === "video" ? (
+          <VideoAtelier />
         ) : (
           <PlaceholderAtelier id={atelier} />
         )}

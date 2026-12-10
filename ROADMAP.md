@@ -24,10 +24,11 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 - **Pas** : logo parfait généré d’une phrase au niveau Illustrator
 
 ### 5.2 Atelier vidéo courte
-- Timeline simple + coupe
-- Image → clip quelques secondes (modèle open source local quand VRAM le permet)
-- Export via ffmpeg
-- Consomme les handoffs `_handoffs/video`
+- [x] Timeline stills + aperçu lecture
+- [x] Import handoffs `_handoffs/video` + images
+- [x] Export MP4 local (ffmpeg)
+- [ ] Coupe fine / transitions
+- [ ] Image → clip IA open source local (quand VRAM le permet)
 
 ### 5.3 Atelier 3D
 - Image isolée → mesh léger (TripoSR / équivalent open source)

@@ -36,6 +36,7 @@ from .engine import (
 )
 from .model_catalog import list_models
 from .vectorize import vectorize_image
+from .video_render import ffmpeg_available, list_video_handoffs, render_slideshow
 
 app = FastAPI(title="Studio Créatif Engine", version="0.1.0")
 
@@ -365,3 +366,84 @@ async def export_handoff(
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta
+
+
+@app.get("/handoffs/video")
+def handoffs_video():
+    return {
+        "handoffs": list_video_handoffs(PROJECTS_ROOT),
+        "ffmpeg": ffmpeg_available(),
+    }
+
+
+@app.get("/handoffs/file")
+def handoff_file(path: str):
+    """Sert une image handoff locale (uniquement sous _handoffs/)."""
+    target = Path(path).resolve()
+    root = (PROJECTS_ROOT / "_handoffs").resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(403, "Chemin hors handoffs.") from exc
+    if not target.is_file():
+        raise HTTPException(404, "Fichier introuvable.")
+    suffix = target.suffix.lower()
+    media = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }.get(suffix)
+    if not media:
+        raise HTTPException(400, "Type de fichier non supporté.")
+    return Response(content=target.read_bytes(), media_type=media)
+
+
+class VideoClipIn(BaseModel):
+    image_b64: str
+    duration: float = Field(2.5, ge=0.4, le=30)
+
+
+class VideoRenderRequest(BaseModel):
+    clips: list[VideoClipIn]
+    width: int = Field(1280, ge=320, le=1920)
+    height: int = Field(720, ge=240, le=1080)
+    fps: int = Field(24, ge=12, le=60)
+
+
+@app.post("/video/render")
+def video_render(body: VideoRenderRequest):
+    """Monte des stills en MP4 local (ffmpeg)."""
+    if not body.clips:
+        raise HTTPException(400, "Ajoutez au moins un plan.")
+    if not ffmpeg_available():
+        raise HTTPException(503, "ffmpeg introuvable — installez-le pour exporter.")
+    import base64 as b64
+    import tempfile
+    from pathlib import Path as P
+
+    with tempfile.TemporaryDirectory(prefix="studio-vid-up-") as tmp:
+        frames = []
+        root = P(tmp)
+        for i, clip in enumerate(body.clips):
+            raw = b64.b64decode(clip.image_b64.split(",")[-1])
+            path = root / f"in_{i:03d}.png"
+            path.write_bytes(raw)
+            frames.append({"path": path, "duration": clip.duration})
+        try:
+            data, meta = render_slideshow(
+                frames,
+                width=body.width,
+                height=body.height,
+                fps=body.fps,
+            )
+        except Exception as exc:
+            raise HTTPException(500, f"Rendu vidéo impossible: {exc}") from exc
+    return Response(
+        content=data,
+        media_type="video/mp4",
+        headers={
+            "X-Studio-Meta": base64.b64encode(json.dumps(meta).encode()).decode(),
+            "Content-Disposition": 'attachment; filename="studio-clip.mp4"',
+        },
+    )
