@@ -9,8 +9,11 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "engine": "backend\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8787 --reload",
-    "studio": "npm run engine",
-    "dev:all": "echo Start engine in one terminal (npm run engine) then npm run tauri dev"
+    "comfy:check": "backend\\.venv\\Scripts\\python.exe backend\\scripts\\comfy_studio_profile.py",
+    "comfy:apply": "backend\\.venv\\Scripts\\python.exe backend\\scripts\\comfy_studio_profile.py --apply",
+    "start": "powershell -ExecutionPolicy Bypass -File ./start.ps1",
+    "studio": "powershell -ExecutionPolicy Bypass -File ./start.ps1",
+    "dev:all": "powershell -ExecutionPolicy Bypass -File ./start.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

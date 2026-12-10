@@ -1,0 +1,10 @@
+# Branche diffusion GPU (optionnelle) — installer dans backend/.venv
+# pip install -r backend/requirements-gpu.txt
+# puis : pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+
+diffusers>=0.32
+transformers>=4.45
+accelerate>=1.0
+safetensors>=0.4
+huggingface-hub>=0.25
+python-dotenv>=1.0

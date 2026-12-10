@@ -1,0 +1,113 @@
+{
+  "name": "Studio Créatif — profil Comfy local",
+  "version": 1,
+  "principle": "Comfy Desktop = moteur invisible ; Studio = coquille. Aucun nœud cloud obligatoire.",
+  "comfy_api": "http://127.0.0.1:8188",
+  "models_root_hint": "%LOCALAPPDATA%\\Comfy-Desktop\\ComfyUI-Shared\\models",
+  "vram_gb_target": 16,
+  "prefer_quant": "int8_convrot",
+  "desktop": {
+    "telemetryEnabled": false,
+    "language": "fr",
+    "launchArgs": "--enable-manager --reserve-vram 2",
+    "note": "reserve-vram 2 laisse ~2 Go libres (drivers / Studio) sur une carte 16 Go."
+  },
+  "engines": [
+    {
+      "id": "comfy-flux3-klein",
+      "label": "Flux3 Klein",
+      "priority": 1,
+      "workflow": "flux3_klein_txt2img.json",
+      "files": [
+        {
+          "subdir": "diffusion_models",
+          "match": "flux3-image-klein-int8-convrot.safetensors",
+          "required": true
+        },
+        {
+          "subdir": "text_encoders",
+          "match": "qwen3vl_4b_int8_convrot.safetensors",
+          "required": true
+        },
+        {
+          "subdir": "vae",
+          "match": "flux2-vae.safetensors",
+          "required": true
+        }
+      ],
+      "source": "Comfy Desktop / Manager (Flux3 Klein)"
+    },
+    {
+      "id": "comfy-qwen-image",
+      "label": "Qwen Image 2.1",
+      "priority": 2,
+      "workflow": "qwen_image_txt2img.json",
+      "workflow_img2img": "qwen_image_img2img.json",
+      "workflow_inpaint": "qwen_image_inpaint.json",
+      "detect": "qwen_image",
+      "files": [
+        {
+          "subdir": "diffusion_models",
+          "match": "qwen_image_2.1_int8_convrot.safetensors",
+          "required": true,
+          "hf": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/diffusion_models"
+        },
+        {
+          "subdir": "text_encoders",
+          "match": "qwen3vl_8b_int8_convrot.safetensors",
+          "required": true
+        },
+        {
+          "subdir": "vae",
+          "match": "qwen_image_2.1_vae_bf16.safetensors",
+          "alt": ["qwen_image_vae.safetensors"],
+          "required": true
+        }
+      ],
+      "source": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1"
+    },
+    {
+      "id": "comfy-ideogram-4.6",
+      "label": "Ideogram 4.6",
+      "priority": 3,
+      "workflow": "ideogram_4_6_txt2img.json",
+      "workflow_img2img": "ideogram_4_6_img2img.json",
+      "workflow_inpaint": "ideogram_4_6_inpaint.json",
+      "detect": "ideogram_4_6",
+      "files": [
+        {
+          "subdir": "diffusion_models",
+          "match": "ideogram_4.6_int8_convrot.safetensors",
+          "alt": ["ideogram_4.6_bf16.safetensors"],
+          "required": true,
+          "hf": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/tree/main/diffusion_models"
+        },
+        {
+          "subdir": "text_encoders",
+          "match": "qwen3vl_8b_int8_convrot.safetensors",
+          "alt": ["qwen3vl_8b_bf16.safetensors"],
+          "required": true,
+          "hf": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/tree/main/text_encoders"
+        },
+        {
+          "subdir": "vae",
+          "match": "flux2-vae.safetensors",
+          "required": true
+        }
+      ],
+      "optional": [
+        {
+          "subdir": "loras",
+          "match": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+          "note": "Magic Prompt — pas requis pour txt2img Studio"
+        }
+      ],
+      "source": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy"
+    }
+  ],
+  "do_not": [
+    "Ne pas brancher IdeogramV4 / API cloud comme moteur par défaut",
+    "Ne pas exiger de clé SaaS pour générer depuis Studio",
+    "Préférer int8_convrot à bf16 sur 16 Go VRAM"
+  ]
+}

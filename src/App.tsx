@@ -1,16 +1,34 @@
 import { useEffect, useRef } from "react";
 import { ImageAtelier } from "./components/ImageAtelier";
 import { PlaceholderAtelier } from "./components/PlaceholderAtelier";
+import { WithHelp } from "./components/HelpPin";
+import { KeyboardShortcuts } from "./components/KeyboardShortcuts";
 import type { AtelierId } from "./lib/types";
 import { listProjects } from "./lib/api";
 import { useStudio } from "./state/store";
 
-const ATELIERS: { id: AtelierId; label: string }[] = [
-  { id: "image", label: "Image" },
-  { id: "vector", label: "Vecteur" },
-  { id: "video", label: "Vidéo" },
-  { id: "three-d", label: "3D" },
-  { id: "animation", label: "Animation" },
+const ATELIERS: { id: AtelierId; label: string; help: string }[] = [
+  { id: "image", label: "Image", help: "Atelier image : générer et retoucher des images." },
+  {
+    id: "vector",
+    label: "Vecteur",
+    help: "Atelier vecteur (SVG) — prévu plus tard, pas encore disponible.",
+  },
+  {
+    id: "video",
+    label: "Vidéo",
+    help: "Atelier vidéo courte — prévu plus tard. Utilisez « Prêt vidéo » depuis Image.",
+  },
+  {
+    id: "three-d",
+    label: "3D",
+    help: "Atelier 3D — prévu plus tard. Utilisez « Prêt 3D » depuis Image.",
+  },
+  {
+    id: "animation",
+    label: "Animation",
+    help: "Atelier animation — prévu plus tard dans la feuille de route.",
+  },
 ];
 
 export default function App() {
@@ -56,6 +74,7 @@ export default function App() {
 
   return (
     <div className="shell">
+      <KeyboardShortcuts />
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark" aria-hidden />
@@ -79,30 +98,39 @@ export default function App() {
 
         <nav className="atelier-tabs" aria-label="Ateliers">
           {ATELIERS.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              className={`tab${atelier === a.id ? " active" : ""}`}
-              onClick={() => setAtelier(a.id)}
-            >
-              {a.label}
-            </button>
+            <WithHelp key={a.id} help={a.help}>
+              <button
+                type="button"
+                className={`tab${atelier === a.id ? " active" : ""}`}
+                onClick={() => setAtelier(a.id)}
+              >
+                {a.label}
+              </button>
+            </WithHelp>
           ))}
         </nav>
 
         <div className="top-actions">
-          <button type="button" className="btn" onClick={newProject}>
-            Nouveau
-          </button>
-          <button type="button" className="btn" onClick={() => void openExisting()}>
-            Ouvrir
-          </button>
-          <button type="button" className="btn" onClick={() => void save()}>
-            Sauver
-          </button>
-          <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
-            Importer
-          </button>
+          <WithHelp help="Créer un projet vide et réinitialiser le canevas.">
+            <button type="button" className="btn" onClick={newProject}>
+              Nouveau
+            </button>
+          </WithHelp>
+          <WithHelp help="Ouvrir un projet déjà sauvé dans Documents/StudioCreatif.">
+            <button type="button" className="btn" onClick={() => void openExisting()}>
+              Ouvrir
+            </button>
+          </WithHelp>
+          <WithHelp help="Enregistrer le projet (calques, prompt, format) sur le disque local.">
+            <button type="button" className="btn" onClick={() => void save()}>
+              Sauver
+            </button>
+          </WithHelp>
+          <WithHelp help="Importer une image depuis votre ordinateur comme nouveau calque.">
+            <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
+              Importer
+            </button>
+          </WithHelp>
           <input
             ref={fileRef}
             type="file"

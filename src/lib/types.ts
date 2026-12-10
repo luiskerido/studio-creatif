@@ -8,7 +8,10 @@ export type ToolId =
   | "eraser"
   | "text"
   | "crop"
-  | "eyedropper";
+  | "eyedropper"
+  | "clone"
+  | "blur_local"
+  | "wand";
 
 export type GenMode = "txt2img" | "img2img" | "inpaint";
 
@@ -20,6 +23,8 @@ export type PresetId =
   | "logo"
   | "video-prep"
   | "three-d-prep";
+
+export type PanelTab = "generate" | "layers" | "adjust" | "export";
 
 export interface Layer {
   id: string;
@@ -55,12 +60,19 @@ export interface HistoryEntry {
   activeLayerId: string | null;
 }
 
+/** Réglages style Photos.app — Lumière / Couleur / Effets. */
 export interface CurvesState {
   shadow: number;
   mid: number;
   highlight: number;
   contrast: number;
   brightness: number;
+  saturation: number;
+  temperature: number;
+  tint: number;
+  sharpen: number;
+  vignette: number;
+  grain: number;
 }
 
 export interface ProjectState {
@@ -89,4 +101,25 @@ export interface ProjectState {
   history: HistoryEntry[];
   historyIndex: number;
   textDraft: string;
+  panelTab: PanelTab;
+  zoom: number;
+  promptGuideOpen: boolean;
+  promptParts: import("./promptGuide").PromptParts;
+  promptHistory: string[];
+  showGrid: boolean;
+  variationCount: number;
+  /** Prompt d’édition IA — n’écrase pas le calque source. */
+  editPrompt: string;
+  editStrength: number;
+  cropRatio: number;
+  /** Choix catalogue : auto | comfy-flux3-klein | diffusers-sd-turbo | procedural */
+  modelId: string;
+  modelOptions: {
+    id: string;
+    label: string;
+    hint?: string;
+    available?: boolean;
+    reason?: string | null;
+    engine?: string;
+  }[];
 }

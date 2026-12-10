@@ -17,25 +17,29 @@ python -m venv backend\.venv
 backend\.venv\Scripts\pip install -r backend\requirements.txt
 ```
 
-## Lancer
+## Lancer (le plus simple)
 
-**Terminal 1 — moteur local**
+Dans le dossier du projet :
+
+```bash
+npm start
+```
+
+Ça démarre le moteur + l’interface et ouvre **http://127.0.0.1:1420**
+
+### À la main (2 terminaux)
 
 ```bash
 npm run engine
-```
-
-**Terminal 2 — interface**
-
-```bash
 npm run dev
 ```
 
-Ouvre http://localhost:1420
+Puis ouvre **http://127.0.0.1:1420** (pas seulement `localhost` si ça ne charge pas).
 
-**App bureau (optionnel)**
+### App bureau (optionnel)
 
 ```bash
+npm run engine
 npm run tauri dev
 ```
 
@@ -49,14 +53,29 @@ npm run tauri dev
 6. Courbes / pinceau dans le panneau droit
 7. Export PNG/JPG/WebP ou **Prêt vidéo** / **Prêt 3D**
 
-## Diffusion GPU (optionnel)
+## Moteurs de génération
 
-Le moteur par défaut est **procédural local** (toujours utilisable). Pour Diffusers :
+Ordre en mode `STUDIO_ENGINE=auto` :
 
-1. Installer PyTorch **CUDA** dans `backend/.venv`
-2. `pip install diffusers transformers accelerate`
-3. Définir la variable `STUDIO_DIFFUSERS_MODEL`
-4. Relancer `npm run engine`
+1. **ComfyUI** (si Desktop ouvert, API `http://127.0.0.1:8188`) — workflow Flux3 Klein dans `backend/workflows/flux3_klein_txt2img.json`
+2. **Diffusers CUDA** — `STUDIO_DIFFUSERS_MODEL` (ex. `stabilityai/sd-turbo`)
+3. **Procédural** Pillow — toujours disponible
+
+### ComfyUI (profil Studio)
+
+Comfy Desktop = moteur local ; Studio = interface. Détail : [`comfy/README.md`](comfy/README.md).
+
+1. Lancer **Comfy Desktop** (API `http://127.0.0.1:8188`)
+2. Une fois : `npm run comfy:apply` (télémétrie off, FR, `--reserve-vram 2`, sync workflows)
+3. Vérifier le pack : `npm run comfy:check`
+4. Dans Studio, choisir le modèle (Flux3 / Qwen / Ideogram…) puis **Générer**
+
+Modèles sous `%LOCALAPPDATA%\Comfy-Desktop\ComfyUI-Shared\models\` — préférer `int8_convrot` sur 16 Go.
+
+### Diffusers (fallback)
+1. `pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128`
+2. `pip install -r backend/requirements-gpu.txt`
+3. `.env` → `STUDIO_DIFFUSERS_MODEL=stabilityai/sd-turbo`
 
 ## Projets
 

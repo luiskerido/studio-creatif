@@ -36,9 +36,31 @@ export async function fetchHealth(): Promise<{
   engine: string;
   cuda: boolean;
   projects_root: string;
+  model?: string | null;
+  diffusion_ready?: boolean;
+  diffusion_error?: string | null;
+  gpu_name?: string | null;
+  comfy_ok?: boolean;
+  comfy_url?: string | null;
+  comfy_error?: string | null;
 }> {
   const res = await fetch(`${API}/health`);
   if (!res.ok) throw new Error("Moteur local injoignable");
+  return res.json();
+}
+
+export async function fetchModels(): Promise<{
+  models: {
+    id: string;
+    label: string;
+    hint?: string;
+    available?: boolean;
+    reason?: string | null;
+    engine?: string;
+  }[];
+}> {
+  const res = await fetch(`${API}/models`);
+  if (!res.ok) throw new Error("Liste des modèles indisponible");
   return res.json();
 }
 
@@ -50,6 +72,7 @@ export async function generateImage(params: {
   seed: number;
   mode: GenMode;
   strength: number;
+  modelId?: string;
   initDataUrl?: string | null;
   maskDataUrl?: string | null;
 }): Promise<{ dataUrl: string; meta: GenerationMeta | null }> {
@@ -61,6 +84,7 @@ export async function generateImage(params: {
   form.append("seed", String(params.seed));
   form.append("mode", params.mode);
   form.append("strength", String(params.strength));
+  form.append("model_id", params.modelId ?? "auto");
 
   if (params.initDataUrl) {
     const blob = await (await fetch(params.initDataUrl)).blob();
@@ -81,6 +105,71 @@ export async function generateImage(params: {
   return { dataUrl: await blobToDataUrl(blob), meta };
 }
 
+export type TransformOp =
+  | "flip_h"
+  | "flip_v"
+  | "rotate_90"
+  | "rotate_180"
+  | "upscale_2x"
+  | "desaturate"
+  | "blur"
+  | "sharpen"
+  | "vignette"
+  | "grain"
+  | "straighten_cw"
+  | "straighten_ccw";
+
+export async function transformImage(
+  dataUrl: string,
+  op: TransformOp,
+): Promise<{ dataUrl: string; width?: number; height?: number }> {
+  const res = await fetch(`${API}/transform`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image_b64: dataUrl, op }),
+  });
+  if (!res.ok) throw new Error("Transformation impossible");
+  const size = res.headers.get("X-Studio-Size");
+  let width: number | undefined;
+  let height: number | undefined;
+  if (size?.includes("x")) {
+    const [w, h] = size.split("x").map(Number);
+    width = w;
+    height = h;
+  }
+  return { dataUrl: await blobToDataUrl(await res.blob()), width, height };
+}
+
+export async function upscaleImage(
+  dataUrl: string,
+  preferAi = true,
+): Promise<{ dataUrl: string; width?: number; height?: number; note?: string }> {
+  const res = await fetch(`${API}/upscale`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image_b64: dataUrl, prefer_ai: preferAi }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Upscale impossible");
+  }
+  const size = res.headers.get("X-Studio-Size");
+  let width: number | undefined;
+  let height: number | undefined;
+  if (size?.includes("x")) {
+    const [w, h] = size.split("x").map(Number);
+    width = w;
+    height = h;
+  }
+  const meta = decodeMeta(res.headers.get("X-Studio-Meta"));
+  return {
+    dataUrl: await blobToDataUrl(await res.blob()),
+    width,
+    height,
+    note: typeof meta?.note === "string" ? meta.note : undefined,
+  };
+}
+
 export async function adjustImage(
   dataUrl: string,
   curves: CurvesState,
@@ -95,6 +184,12 @@ export async function adjustImage(
       highlight: curves.highlight,
       contrast: curves.contrast,
       brightness: curves.brightness,
+      saturation: curves.saturation,
+      temperature: curves.temperature,
+      tint: curves.tint,
+      sharpen: curves.sharpen,
+      vignette: curves.vignette,
+      grain: curves.grain,
     }),
   });
   if (!res.ok) throw new Error("Échec des réglages");

@@ -3,16 +3,26 @@ import {
   adjustImage,
   exportHandoff,
   fetchHealth,
+  fetchModels,
   generateImage,
   loadProject,
   saveProject,
+  transformImage,
+  upscaleImage,
+  type TransformOp,
 } from "../lib/api";
+import {
+  composePrompt,
+  EMPTY_PROMPT_PARTS,
+  type PromptParts,
+} from "../lib/promptGuide";
 import { getPreset } from "../lib/presets";
 import type {
   AtelierId,
   CurvesState,
   GenMode,
   Layer,
+  PanelTab,
   PresetId,
   ProjectState,
   ToolId,
@@ -37,6 +47,12 @@ const initialCurves: CurvesState = {
   highlight: 0,
   contrast: 0,
   brightness: 0,
+  saturation: 0,
+  temperature: 0,
+  tint: 0,
+  sharpen: 0,
+  vignette: 0,
+  grain: 0,
 };
 
 const initial: ProjectState = {
@@ -65,6 +81,18 @@ const initial: ProjectState = {
   history: [],
   historyIndex: -1,
   textDraft: "Studio Créatif",
+  panelTab: "generate" as PanelTab,
+  zoom: 1,
+  promptGuideOpen: true,
+  promptParts: { ...EMPTY_PROMPT_PARTS },
+  promptHistory: [],
+  showGrid: false,
+  variationCount: 1,
+  editPrompt: "",
+  editStrength: 0.45,
+  cropRatio: 0,
+  modelId: "auto",
+  modelOptions: [],
 };
 
 interface Actions {
@@ -84,6 +112,29 @@ interface Actions {
   setStatus: (s: string) => void;
   setMaskDataUrl: (url: string | null) => void;
   setSelection: (sel: ProjectState["selection"]) => void;
+  setPanelTab: (tab: PanelTab) => void;
+  setZoom: (z: number) => void;
+  bumpZoom: (delta: number) => void;
+  setPromptGuideOpen: (open: boolean) => void;
+  setPromptPart: (key: keyof PromptParts, value: string) => void;
+  setPromptParts: (parts: PromptParts) => void;
+  applyComposedPrompt: () => void;
+  applyPromptHistory: (prompt: string) => void;
+  setShowGrid: (v: boolean) => void;
+  toggleGrid: () => void;
+  setVariationCount: (n: number) => void;
+  setCanvasSize: (width: number, height: number) => void;
+  setEditPrompt: (v: string) => void;
+  setEditStrength: (n: number) => void;
+  setCropRatio: (r: number) => void;
+  setModelId: (id: string) => void;
+  refreshModels: () => Promise<void>;
+  applyLookPreset: (values: CurvesState) => void;
+  resetCurves: () => void;
+  setSelectionToRatio: (ratio: number) => void;
+  editByPrompt: () => Promise<void>;
+  randomizeSeed: () => void;
+  duplicateActiveLayer: () => void;
   pushHistory: () => void;
   undo: () => void;
   redo: () => void;
@@ -95,6 +146,9 @@ interface Actions {
   clearMask: () => void;
   probeEngine: () => Promise<void>;
   generate: () => Promise<void>;
+  generateVariations: () => Promise<void>;
+  transformActive: (op: TransformOp) => Promise<void>;
+  upscaleActive: () => Promise<void>;
   applyCurvesToActive: () => Promise<void>;
   addTextLayer: () => void;
   exportComposite: (format: "png" | "jpeg" | "webp") => Promise<void>;
@@ -135,6 +189,107 @@ export const useStudio = create<StudioStore>((set, get) => ({
   setStatus: (status) => set({ status }),
   setMaskDataUrl: (maskDataUrl) => set({ maskDataUrl }),
   setSelection: (selection) => set({ selection }),
+  setPanelTab: (panelTab) => set({ panelTab }),
+  setZoom: (zoom) => set({ zoom: Math.min(3, Math.max(0.25, zoom)) }),
+  bumpZoom: (delta) => {
+    const next = get().zoom + delta;
+    set({ zoom: Math.min(3, Math.max(0.25, Math.round(next * 100) / 100)) });
+  },
+  setPromptGuideOpen: (promptGuideOpen) => set({ promptGuideOpen }),
+  setPromptPart: (key, value) =>
+    set({ promptParts: { ...get().promptParts, [key]: value } }),
+  setPromptParts: (parts) => set({ promptParts: { ...parts } }),
+  applyComposedPrompt: () => {
+    const composed = composePrompt(get().promptParts);
+    if (!composed.trim()) {
+      set({ status: "Remplissez au moins un champ du guide" });
+      return;
+    }
+    set({ prompt: composed, status: "Prompt composé appliqué" });
+  },
+  applyPromptHistory: (prompt) => set({ prompt, status: "Prompt restauré" }),
+  setShowGrid: (showGrid) => set({ showGrid }),
+  toggleGrid: () => set({ showGrid: !get().showGrid }),
+  setVariationCount: (n) =>
+    set({ variationCount: Math.min(4, Math.max(1, Math.round(n))) }),
+  setCanvasSize: (width, height) =>
+    set({
+      canvasWidth: width,
+      canvasHeight: height,
+      status: `Format ${width}×${height}`,
+    }),
+  setEditPrompt: (editPrompt) => set({ editPrompt }),
+  setEditStrength: (editStrength) =>
+    set({ editStrength: Math.min(0.95, Math.max(0.1, editStrength)) }),
+  setCropRatio: (cropRatio) => set({ cropRatio }),
+  setModelId: (modelId) => set({ modelId, status: `Modèle : ${modelId}` }),
+  refreshModels: async () => {
+    try {
+      const { models } = await fetchModels();
+      set({ modelOptions: models });
+    } catch {
+      /* ignore — menu reste vide / défaut */
+    }
+  },
+  applyLookPreset: (values) =>
+    set({ curves: { ...values }, status: "Look appliqué — cliquez Appliquer" }),
+  resetCurves: () => set({ curves: { ...initialCurves }, status: "Réglages remis à zéro" }),
+  setSelectionToRatio: (ratio) => {
+    const { canvasWidth, canvasHeight } = get();
+    if (ratio <= 0) {
+      set({
+        cropRatio: 0,
+        selection: {
+          x: canvasWidth * 0.1,
+          y: canvasHeight * 0.1,
+          w: canvasWidth * 0.8,
+          h: canvasHeight * 0.8,
+        },
+        tool: "select",
+        status: "Sélection libre — ajustez puis Recadrer",
+      });
+      return;
+    }
+    let w = canvasWidth * 0.85;
+    let h = w / ratio;
+    if (h > canvasHeight * 0.85) {
+      h = canvasHeight * 0.85;
+      w = h * ratio;
+    }
+    set({
+      cropRatio: ratio,
+      selection: {
+        x: (canvasWidth - w) / 2,
+        y: (canvasHeight - h) / 2,
+        w,
+        h,
+      },
+      tool: "select",
+      status: "Cadre prêt — outil Recadrer pour confirmer",
+    });
+  },
+  randomizeSeed: () =>
+    set({ seed: Math.floor(Math.random() * 2_147_483_647), status: "Nouveau seed" }),
+  duplicateActiveLayer: () => {
+    const state = get();
+    const active = state.layers.find((l) => l.id === state.activeLayerId);
+    if (!active) {
+      set({ status: "Aucun calque à dupliquer" });
+      return;
+    }
+    get().addLayer({
+      name: `${active.name} copie`,
+      visible: active.visible,
+      opacity: active.opacity,
+      src: active.src,
+      x: active.x + 12,
+      y: active.y + 12,
+      width: active.width,
+      height: active.height,
+      meta: active.meta ? structuredClone(active.meta) : undefined,
+    });
+    set({ status: "Calque dupliqué", panelTab: "layers" });
+  },
 
   pushHistory: () => {
     const state = get();
@@ -210,13 +365,37 @@ export const useStudio = create<StudioStore>((set, get) => ({
   probeEngine: async () => {
     try {
       const h = await fetchHealth();
+      const model = h.model?.trim();
+      let status: string;
+      let engineLabel = h.engine;
+
+      if (h.comfy_ok) {
+        status = `ComfyUI prêt — Flux3 Klein (${h.comfy_url || "8188"})`;
+        engineLabel = "comfyui · flux3-klein";
+      } else if (h.cuda && model) {
+        const gpu = h.gpu_name ? ` · ${h.gpu_name}` : "";
+        status = h.diffusion_ready
+          ? `Diffusion GPU prête — ${model}${gpu}`
+          : `CUDA OK — ${model} (1er Générer charge le modèle)${gpu}`;
+        if (h.diffusion_error) status = `Diffusion : ${h.diffusion_error}`;
+        engineLabel = `${h.engine} · ${model.split("/").pop()}`;
+      } else if (h.cuda) {
+        status =
+          "CUDA prêt — ouvrez Comfy Desktop, ou définissez STUDIO_DIFFUSERS_MODEL";
+      } else {
+        status = `Moteur procédural local (${h.projects_root})`;
+      }
+
+      if (!h.comfy_ok && h.comfy_error) {
+        status += ` · Comfy: fermé`;
+      }
+
       set({
-        engineLabel: h.engine,
+        engineLabel,
         cuda: h.cuda,
-        status: h.cuda
-          ? `Moteur OK — CUDA détecté (${h.projects_root})`
-          : `Moteur OK — procédural local (${h.projects_root})`,
+        status,
       });
+      void get().refreshModels();
     } catch {
       set({
         engineLabel: "hors ligne",
@@ -229,18 +408,21 @@ export const useStudio = create<StudioStore>((set, get) => ({
   generate: async () => {
     const state = get();
     if (!state.prompt.trim()) {
-      set({ status: "Écrivez un prompt (ou dictez)" });
-      return;
+      const composed = composePrompt(state.promptParts);
+      if (composed.trim()) {
+        set({ prompt: composed });
+      } else {
+        set({ status: "Écrivez un prompt (ou utilisez le guide)" });
+        return;
+      }
     }
-    const preset = getPreset(state.preset);
-    const prompt = `${state.prompt.trim()}${preset.promptSuffix}`;
-    const active = state.layers.find((l) => l.id === state.activeLayerId);
+    const latest = get();
+    const preset = getPreset(latest.preset);
+    const prompt = `${latest.prompt.trim()}${preset.promptSuffix}`;
+    const active = latest.layers.find((l) => l.id === latest.activeLayerId);
 
-    let mode = state.genMode;
+    const mode = latest.genMode;
     let initDataUrl: string | null = null;
-    if (mode === "txt2img" && active?.src) {
-      // keep user choice
-    }
     if (mode === "img2img" || mode === "inpaint") {
       initDataUrl = active?.src ?? null;
       if (!initDataUrl) {
@@ -248,7 +430,7 @@ export const useStudio = create<StudioStore>((set, get) => ({
         return;
       }
     }
-    if (mode === "inpaint" && !state.maskDataUrl) {
+    if (mode === "inpaint" && !latest.maskDataUrl) {
       set({ status: "Peignez un masque (outil Masque) avant l’inpainting" });
       return;
     }
@@ -257,22 +439,25 @@ export const useStudio = create<StudioStore>((set, get) => ({
     try {
       const { dataUrl, meta } = await generateImage({
         prompt,
-        negativePrompt: state.negativePrompt,
-        width: state.canvasWidth,
-        height: state.canvasHeight,
-        seed: state.seed,
+        negativePrompt: latest.negativePrompt,
+        width: latest.canvasWidth,
+        height: latest.canvasHeight,
+        seed: latest.seed,
         mode,
-        strength: state.strength,
+        strength: latest.strength,
+        modelId: latest.modelId,
         initDataUrl,
-        maskDataUrl: mode === "inpaint" ? state.maskDataUrl : null,
+        maskDataUrl: mode === "inpaint" ? latest.maskDataUrl : null,
       });
+
+      rememberPrompt(get, set, latest.prompt.trim());
 
       if (mode === "inpaint" && active) {
         get().pushHistory();
         get().updateLayer(active.id, {
           src: dataUrl,
-          width: state.canvasWidth,
-          height: state.canvasHeight,
+          width: latest.canvasWidth,
+          height: latest.canvasHeight,
           meta: meta ?? active.meta,
         });
         set({
@@ -282,14 +467,14 @@ export const useStudio = create<StudioStore>((set, get) => ({
         });
       } else {
         get().addLayer({
-          name: `Gen ${state.layers.length + 1}`,
+          name: `Gen ${get().layers.length + 1}`,
           visible: true,
           opacity: 1,
           src: dataUrl,
           x: 0,
           y: 0,
-          width: state.canvasWidth,
-          height: state.canvasHeight,
+          width: latest.canvasWidth,
+          height: latest.canvasHeight,
           meta: meta ?? undefined,
         });
         set({
@@ -302,6 +487,207 @@ export const useStudio = create<StudioStore>((set, get) => ({
         generating: false,
         status: e instanceof Error ? e.message : "Erreur de génération",
       });
+    }
+  },
+
+  generateVariations: async () => {
+    const state = get();
+    const count = state.variationCount;
+    if (count < 2) {
+      await get().generate();
+      return;
+    }
+    if (!state.prompt.trim() && !composePrompt(state.promptParts).trim()) {
+      set({ status: "Écrivez un prompt avant les variations" });
+      return;
+    }
+    if (state.genMode === "inpaint") {
+      set({ status: "Les variations ne sont pas dispo en inpaint — utilisez Générer" });
+      return;
+    }
+    set({ generating: true, status: `Variations 1/${count}…` });
+    try {
+      if (!get().prompt.trim()) {
+        set({ prompt: composePrompt(get().promptParts) });
+      }
+      rememberPrompt(get, set, get().prompt.trim());
+      const preset = getPreset(get().preset);
+      const prompt = `${get().prompt.trim()}${preset.promptSuffix}`;
+      const active = get().layers.find((l) => l.id === get().activeLayerId);
+      const mode = get().genMode;
+      let initDataUrl: string | null = null;
+      if (mode === "img2img") {
+        initDataUrl = active?.src ?? null;
+        if (!initDataUrl) {
+          set({ generating: false, status: "Calque image requis pour img2img" });
+          return;
+        }
+      }
+
+      for (let i = 0; i < count; i++) {
+        set({ status: `Variation ${i + 1}/${count}…` });
+        const seed =
+          get().seed < 0
+            ? Math.floor(Math.random() * 2_147_483_647)
+            : get().seed + i;
+        const { dataUrl, meta } = await generateImage({
+          prompt,
+          negativePrompt: get().negativePrompt,
+          width: get().canvasWidth,
+          height: get().canvasHeight,
+          seed,
+          mode,
+          strength: get().strength,
+          modelId: get().modelId,
+          initDataUrl,
+          maskDataUrl: null,
+        });
+        get().addLayer({
+          name: `Var ${i + 1}`,
+          visible: true,
+          opacity: 1,
+          src: dataUrl,
+          x: (i % 2) * 24,
+          y: Math.floor(i / 2) * 24,
+          width: get().canvasWidth,
+          height: get().canvasHeight,
+          meta: meta ?? undefined,
+        });
+      }
+      set({
+        generating: false,
+        status: `${count} variations ajoutées`,
+      });
+    } catch (e) {
+      set({
+        generating: false,
+        status: e instanceof Error ? e.message : "Erreur variations",
+      });
+    }
+  },
+
+  editByPrompt: async () => {
+    const state = get();
+    const active = state.layers.find((l) => l.id === state.activeLayerId);
+    if (!active) {
+      set({ status: "Sélectionnez un calque à améliorer" });
+      return;
+    }
+    const instruction = state.editPrompt.trim() || state.prompt.trim();
+    if (!instruction) {
+      set({ status: "Décrivez l’amélioration (ex. plus net, lumière plus douce)" });
+      return;
+    }
+    set({ generating: true, status: "Édition IA… l’original est conservé" });
+    try {
+      const { dataUrl, meta } = await generateImage({
+        prompt: instruction,
+        negativePrompt: state.negativePrompt,
+        width: active.width,
+        height: active.height,
+        seed: state.seed < 0 ? Math.floor(Math.random() * 2_147_483_647) : state.seed,
+        mode: "img2img",
+        strength: state.editStrength,
+        modelId: state.modelId,
+        initDataUrl: active.src,
+        maskDataUrl: null,
+      });
+      rememberPrompt(get, set, instruction);
+      get().addLayer({
+        name: `Édit · ${instruction.slice(0, 28)}`,
+        visible: true,
+        opacity: 1,
+        src: dataUrl,
+        x: active.x,
+        y: active.y,
+        width: active.width,
+        height: active.height,
+        meta: meta ?? undefined,
+      });
+      set({
+        generating: false,
+        status: `Nouveau calque d’édition — original intact · seed ${meta?.seed ?? "?"}`,
+        panelTab: "layers",
+      });
+    } catch (e) {
+      set({
+        generating: false,
+        status: e instanceof Error ? e.message : "Édition IA échouée",
+      });
+    }
+  },
+
+  transformActive: async (op) => {
+    const state = get();
+    const active = state.layers.find((l) => l.id === state.activeLayerId);
+    if (!active) {
+      set({ status: "Aucun calque actif" });
+      return;
+    }
+    set({ status: "Transformation…" });
+    try {
+      const { dataUrl, width, height } = await transformImage(active.src, op);
+      get().pushHistory();
+      const patch: Partial<Layer> = { src: dataUrl };
+      if (width && height) {
+        patch.width = width;
+        patch.height = height;
+        if (
+          op === "upscale_2x" ||
+          op.startsWith("rotate") ||
+          op.startsWith("straighten")
+        ) {
+          set({
+            canvasWidth: Math.max(get().canvasWidth, width),
+            canvasHeight: Math.max(get().canvasHeight, height),
+          });
+        }
+      }
+      get().updateLayer(active.id, patch);
+      const labels: Record<TransformOp, string> = {
+        flip_h: "Miroir horizontal",
+        flip_v: "Miroir vertical",
+        rotate_90: "Rotation 90°",
+        rotate_180: "Rotation 180°",
+        upscale_2x: "Agrandissement 2×",
+        desaturate: "Désaturation",
+        blur: "Flou doux",
+        sharpen: "Netteté",
+        vignette: "Vignette",
+        grain: "Grain",
+        straighten_cw: "Redressé +2°",
+        straighten_ccw: "Redressé −2°",
+      };
+      set({ status: labels[op] });
+    } catch (e) {
+      set({ status: e instanceof Error ? e.message : "Transformation échouée" });
+    }
+  },
+
+  upscaleActive: async () => {
+    const state = get();
+    const active = state.layers.find((l) => l.id === state.activeLayerId);
+    if (!active) {
+      set({ status: "Aucun calque actif" });
+      return;
+    }
+    set({ status: "Upscale…" });
+    try {
+      const { dataUrl, width, height, note } = await upscaleImage(active.src, true);
+      get().pushHistory();
+      const patch: Partial<Layer> = { src: dataUrl };
+      if (width && height) {
+        patch.width = width;
+        patch.height = height;
+        set({
+          canvasWidth: Math.max(get().canvasWidth, width),
+          canvasHeight: Math.max(get().canvasHeight, height),
+        });
+      }
+      get().updateLayer(active.id, patch);
+      set({ status: note || "Upscale 2× terminé" });
+    } catch (e) {
+      set({ status: e instanceof Error ? e.message : "Upscale échoué" });
     }
   },
 
@@ -457,6 +843,16 @@ export const useStudio = create<StudioStore>((set, get) => ({
     });
   },
 }));
+
+function rememberPrompt(
+  get: () => StudioStore,
+  set: (partial: Partial<StudioStore>) => void,
+  prompt: string,
+) {
+  if (!prompt.trim()) return;
+  const prev = get().promptHistory.filter((p) => p !== prompt);
+  set({ promptHistory: [prompt, ...prev].slice(0, 12) });
+}
 
 function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {

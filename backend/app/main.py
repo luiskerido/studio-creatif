@@ -7,18 +7,33 @@ import json
 from pathlib import Path
 from typing import Literal
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+# Charge .env à la racine du projet (STUDIO_DIFFUSERS_MODEL, etc.)
+_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(_ROOT / ".env")
+load_dotenv(_ROOT / "backend" / ".env")
+
+from .comfy_bridge import comfy_status
+from .comfy_profile import profile_status as comfy_profile_status
 from .engine import (
+    apply_color,
     apply_curves,
+    apply_effects,
     apply_levels,
+    configured_model_id,
     decode_image,
+    diffusion_status,
     generate_studio_image,
     image_to_png_bytes,
+    transform_image,
+    upscale_studio_image,
 )
+from .model_catalog import list_models
 
 app = FastAPI(title="Studio Créatif Engine", version="0.1.0")
 
@@ -39,23 +54,67 @@ class Health(BaseModel):
     engine: str
     cuda: bool
     projects_root: str
+    model: str | None = None
+    diffusion_ready: bool = False
+    diffusion_error: str | None = None
+    gpu_name: str | None = None
+    comfy_ok: bool = False
+    comfy_url: str | None = None
+    comfy_error: str | None = None
 
 
 @app.get("/health", response_model=Health)
 def health() -> Health:
     cuda = False
+    gpu_name = None
     try:
         import torch
 
         cuda = bool(torch.cuda.is_available())
+        if cuda:
+            gpu_name = torch.cuda.get_device_name(0)
     except Exception:
         pass
+
+    model = configured_model_id()
+    status = diffusion_status()
+    cstat = comfy_status()
+
+    if cstat.get("reachable"):
+        engine = "comfyui-ready"
+        if cstat.get("gpu"):
+            gpu_name = str(cstat["gpu"])
+    elif model and cuda:
+        engine = "diffusers-cuda" if status.get("ready") else "cuda-ready"
+    elif cuda:
+        engine = "studio-procedural+cuda-ready"
+    else:
+        engine = "studio-procedural"
+
     return Health(
         ok=True,
-        engine="studio-procedural" if not cuda else "studio-procedural+cuda-ready",
+        engine=engine,
         cuda=cuda,
         projects_root=str(PROJECTS_ROOT),
+        model=model,
+        diffusion_ready=bool(status.get("ready")),
+        diffusion_error=str(status["error"]) if status.get("error") else None,
+        gpu_name=gpu_name,
+        comfy_ok=bool(cstat.get("reachable")),
+        comfy_url=str(cstat.get("url") or ""),
+        comfy_error=str(cstat["error"]) if cstat.get("error") else None,
     )
+
+
+@app.get("/models")
+def models():
+    return {"models": list_models()}
+
+
+@app.get("/comfy/profile")
+def comfy_profile():
+    """État du profil Comfy Desktop (pack modèles Studio, local only)."""
+    return comfy_profile_status()
 
 
 @app.post("/generate")
@@ -67,6 +126,7 @@ async def generate(
     seed: int = Form(-1),
     mode: Literal["txt2img", "img2img", "inpaint"] = Form("txt2img"),
     strength: float = Form(0.65),
+    model_id: str = Form("auto"),
     init_image: UploadFile | None = File(None),
     mask_image: UploadFile | None = File(None),
 ):
@@ -81,17 +141,21 @@ async def generate(
     if mode == "inpaint" and mask is None:
         raise HTTPException(400, "Un masque est requis pour l'inpainting.")
 
-    img, meta = generate_studio_image(
-        prompt.strip(),
-        width=width,
-        height=height,
-        seed=None if seed < 0 else seed,
-        mode=mode,
-        init_image=init,
-        mask_image=mask,
-        strength=strength,
-        negative_prompt=negative_prompt,
-    )
+    try:
+        img, meta = generate_studio_image(
+            prompt.strip(),
+            width=width,
+            height=height,
+            seed=None if seed < 0 else seed,
+            mode=mode,
+            init_image=init,
+            mask_image=mask,
+            strength=strength,
+            negative_prompt=negative_prompt,
+            model_id=model_id,
+        )
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
     png = image_to_png_bytes(img)
     return Response(
         content=png,
@@ -107,6 +171,12 @@ class AdjustRequest(BaseModel):
     highlight: float = Field(0, ge=-1, le=1)
     contrast: float = Field(0, ge=-1, le=1)
     brightness: float = Field(0, ge=-1, le=1)
+    saturation: float = Field(0, ge=-1, le=1)
+    temperature: float = Field(0, ge=-1, le=1)
+    tint: float = Field(0, ge=-1, le=1)
+    sharpen: float = Field(0, ge=0, le=1)
+    vignette: float = Field(0, ge=0, le=1)
+    grain: float = Field(0, ge=0, le=1)
 
 
 @app.post("/adjust")
@@ -115,7 +185,75 @@ def adjust(body: AdjustRequest):
     img = decode_image(raw)
     img = apply_curves(img, body.shadow, body.mid, body.highlight)
     img = apply_levels(img, body.contrast, body.brightness)
+    img = apply_color(
+        img,
+        saturation=body.saturation,
+        temperature=body.temperature,
+        tint=body.tint,
+    )
+    img = apply_effects(
+        img,
+        sharpen=body.sharpen,
+        vignette=body.vignette,
+        grain=body.grain,
+    )
     return Response(content=image_to_png_bytes(img), media_type="image/png")
+
+
+class TransformRequest(BaseModel):
+    image_b64: str
+    op: Literal[
+        "flip_h",
+        "flip_v",
+        "rotate_90",
+        "rotate_180",
+        "upscale_2x",
+        "desaturate",
+        "blur",
+        "sharpen",
+        "vignette",
+        "grain",
+        "straighten_cw",
+        "straighten_ccw",
+    ]
+
+
+@app.post("/transform")
+def transform(body: TransformRequest):
+    raw = base64.b64decode(body.image_b64.split(",")[-1])
+    img = decode_image(raw)
+    out = transform_image(img, op=body.op)
+    return Response(
+        content=image_to_png_bytes(out),
+        media_type="image/png",
+        headers={
+            "X-Studio-Size": f"{out.size[0]}x{out.size[1]}",
+        },
+    )
+
+
+class UpscaleRequest(BaseModel):
+    image_b64: str
+    prefer_ai: bool = True
+
+
+@app.post("/upscale")
+def upscale(body: UpscaleRequest):
+    """Upscale 2× : Comfy RealESRGAN si ouvert, sinon Lanczos."""
+    raw = base64.b64decode(body.image_b64.split(",")[-1])
+    img = decode_image(raw)
+    try:
+        out, meta = upscale_studio_image(img, prefer_ai=body.prefer_ai)
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return Response(
+        content=image_to_png_bytes(out),
+        media_type="image/png",
+        headers={
+            "X-Studio-Size": f"{out.size[0]}x{out.size[1]}",
+            "X-Studio-Meta": base64.b64encode(json.dumps(meta).encode()).decode(),
+        },
+    )
 
 
 class ProjectPayload(BaseModel):

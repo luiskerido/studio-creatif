@@ -36,16 +36,16 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 
 ## Premium local (même app, plus tard)
 
-- File d’attente / batch de variantes
-- Upscale / restauration
-- Multi-modèles (poids Diffusers via `STUDIO_DIFFUSERS_MODEL`)
+- [x] Variantes (N seeds) dans l’atelier image
+- [x] Upscale IA 2× (RealESRGAN via Comfy, fallback Lanczos)
+- Restauration / denoise dédié
 - Raccourcis pro / workspaces
 
 ## Branche diffusion GPU
 
-PyTorch actuel du système est **CPU-only**. Pour activer Diffusers :
+- [x] PyTorch CUDA 12.8 dans `backend/.venv` (RTX 5060 Ti / Blackwell)
+- [x] `diffusers` + `transformers` + `accelerate`
+- [x] `.env` → `STUDIO_DIFFUSERS_MODEL=stabilityai/sd-turbo`
+- [x] Premier téléchargement modèle + smoke génération réelle (`diffusers-cuda`)
 
-1. Installer PyTorch CUDA dans `backend/.venv`
-2. `pip install diffusers transformers accelerate`
-3. Définir `STUDIO_DIFFUSERS_MODEL` (ex. un modèle HF local)
-4. Relancer `npm run engine`
+Voir `backend/requirements-gpu.txt` et `.env.example`.
