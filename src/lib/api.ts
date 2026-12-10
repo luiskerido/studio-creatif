@@ -228,6 +228,46 @@ export async function adjustImage(
   return blobToDataUrl(await res.blob());
 }
 
+export type VectorizePath = {
+  d: string;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  area?: number;
+};
+
+export async function vectorizeImage(
+  dataUrl: string,
+  opts?: {
+    mode?: "color" | "bw";
+    detail?: number;
+    colors?: number;
+    maxSide?: number;
+  },
+): Promise<{
+  width: number;
+  height: number;
+  paths: VectorizePath[];
+  meta?: { pathCount?: number; engine?: string };
+}> {
+  const res = await fetch(`${API}/vectorize`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      image_b64: dataUrl,
+      mode: opts?.mode ?? "color",
+      detail: opts?.detail ?? 0.55,
+      colors: opts?.colors ?? 8,
+      max_side: opts?.maxSide ?? 1200,
+    }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Vectorisation impossible");
+  }
+  return res.json();
+}
+
 export async function listProjects() {
   const res = await fetch(`${API}/projects`);
   if (!res.ok) throw new Error("Liste projets impossible");

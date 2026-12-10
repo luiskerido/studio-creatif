@@ -14,10 +14,13 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 ## Phase 5+ — pièces suivantes (une à la fois)
 
 ### 5.1 Atelier vecteur
-- [x] Éditeur SVG de base (rectangle, ellipse, crayon, texte)
-- [x] Export SVG
-- [ ] Vectorisation d’un bitmap
-- [ ] Export PDF
+- [x] Éditeur SVG (rectangle, ellipse, ligne, polygone, plume Bézier, texte)
+- [x] Sélection : déplacement, redimensionnement, ancres / poignées
+- [x] Calques, grille/snap, dupliquer, miroir, arrondi, booléens simples
+- [x] Alignement + undo/redo
+- [x] Export SVG + PDF vectoriel local
+- [x] Vectorisation d’un bitmap (contours locaux)
+- [x] Génération IA locale → vectorisation auto
 - **Pas** : logo parfait généré d’une phrase au niveau Illustrator
 
 ### 5.2 Atelier vidéo courte

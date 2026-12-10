@@ -13,7 +13,7 @@ const ATELIERS: { id: AtelierId; label: string; help: string }[] = [
   {
     id: "vector",
     label: "Vecteur",
-    help: "Atelier vecteur : formes SVG, crayon, texte, export SVG.",
+    help: "Atelier vecteur : outils pro, IA locale → SVG, export SVG/PDF.",
   },
   {
     id: "video",
@@ -146,7 +146,7 @@ export default function App() {
         </div>
       </header>
 
-      <main style={{ minHeight: 0 }}>
+      <main style={{ minHeight: 0, height: "100%" }}>
         {atelier === "image" ? (
           <ImageAtelier />
         ) : atelier === "vector" ? (

@@ -35,6 +35,7 @@ from .engine import (
     restore_studio_image,
 )
 from .model_catalog import list_models
+from .vectorize import vectorize_image
 
 app = FastAPI(title="Studio Créatif Engine", version="0.1.0")
 
@@ -277,6 +278,32 @@ def restore(body: RestoreRequest):
             "X-Studio-Meta": base64.b64encode(json.dumps(meta).encode()).decode(),
         },
     )
+
+
+class VectorizeRequest(BaseModel):
+    image_b64: str
+    mode: Literal["color", "bw"] = "color"
+    detail: float = Field(0.55, ge=0.05, le=1)
+    colors: int = Field(8, ge=2, le=32)
+    max_side: int = Field(1200, ge=256, le=1600)
+
+
+@app.post("/vectorize")
+def vectorize(body: VectorizeRequest):
+    """Bitmap → chemins SVG (contours locaux)."""
+    raw = base64.b64decode(body.image_b64.split(",")[-1])
+    img = decode_image(raw)
+    try:
+        result = vectorize_image(
+            img,
+            mode=body.mode,
+            detail=body.detail,
+            colors=body.colors,
+            max_side=body.max_side,
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"Vectorisation impossible: {exc}") from exc
+    return result
 
 
 class ProjectPayload(BaseModel):
