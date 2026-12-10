@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ImageAtelier } from "./components/ImageAtelier";
 import { PlaceholderAtelier } from "./components/PlaceholderAtelier";
+import { VectorAtelier } from "./components/VectorAtelier";
 import { WithHelp } from "./components/HelpPin";
 import { KeyboardShortcuts } from "./components/KeyboardShortcuts";
 import type { AtelierId } from "./lib/types";
@@ -12,7 +13,7 @@ const ATELIERS: { id: AtelierId; label: string; help: string }[] = [
   {
     id: "vector",
     label: "Vecteur",
-    help: "Atelier vecteur (SVG) — prévu plus tard, pas encore disponible.",
+    help: "Atelier vecteur : formes SVG, crayon, texte, export SVG.",
   },
   {
     id: "video",
@@ -148,6 +149,8 @@ export default function App() {
       <main style={{ minHeight: 0 }}>
         {atelier === "image" ? (
           <ImageAtelier />
+        ) : atelier === "vector" ? (
+          <VectorAtelier />
         ) : (
           <PlaceholderAtelier id={atelier} />
         )}

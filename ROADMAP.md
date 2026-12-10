@@ -14,9 +14,10 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 ## Phase 5+ — pièces suivantes (une à la fois)
 
 ### 5.1 Atelier vecteur
-- Éditeur SVG (formes, crayon, texte)
-- Vectorisation d’un bitmap
-- Export SVG / PDF
+- [x] Éditeur SVG de base (rectangle, ellipse, crayon, texte)
+- [x] Export SVG
+- [ ] Vectorisation d’un bitmap
+- [ ] Export PDF
 - **Pas** : logo parfait généré d’une phrase au niveau Illustrator
 
 ### 5.2 Atelier vidéo courte

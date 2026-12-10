@@ -51,6 +51,7 @@ export interface GenerationMeta {
   engine: string;
   strength?: number;
   createdAt: string;
+  note?: string;
 }
 
 export interface HistoryEntry {

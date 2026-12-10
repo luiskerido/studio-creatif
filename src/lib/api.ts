@@ -7,15 +7,16 @@ function decodeMeta(header: string | null): GenerationMeta | null {
   try {
     const json = JSON.parse(atob(header));
     return {
-      prompt: json.prompt,
+      prompt: json.prompt ?? "",
       negativePrompt: json.negative_prompt,
-      seed: json.seed,
+      seed: json.seed ?? 0,
       width: json.width,
       height: json.height,
       mode: json.mode,
       engine: json.engine,
       strength: json.strength,
       createdAt: new Date().toISOString(),
+      note: typeof json.note === "string" ? json.note : undefined,
     };
   } catch {
     return null;
