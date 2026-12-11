@@ -105,23 +105,26 @@
       "source": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy"
     },
     {
-      "id": "comfy-wan2.1-t2v",
-      "label": "Wan2.1 Text→Vidéo 1.3B",
+      "id": "comfy-wan2.2-a14b-t2v",
+      "label": "Wan2.2 A14B Text→Vidéo (meilleur)",
       "priority": 10,
-      "workflow": "wan2_1_t2v_1_3b.json",
+      "workflow": "wan2_2_t2v_14b.json",
       "kind": "video",
       "files": [
         {
           "subdir": "diffusion_models",
-          "match": "wan2.1_t2v_1.3B_fp16.safetensors",
-          "alt": ["wan2.1_t2v_1.3B_bf16.safetensors"],
+          "match": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
           "required": true,
-          "hf": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/tree/main/split_files/diffusion_models"
+          "hf": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/tree/main/split_files/diffusion_models"
+        },
+        {
+          "subdir": "diffusion_models",
+          "match": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+          "required": true
         },
         {
           "subdir": "text_encoders",
           "match": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
-          "alt": ["umt5_xxl_fp16.safetensors"],
           "required": true
         },
         {
@@ -130,25 +133,27 @@
           "required": true
         }
       ],
-      "source": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged",
-      "note": "~8 Go VRAM — recommandé sur carte 16 Go"
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "note": "MoE high+low — ~13 Go VRAM @ 832×480 fp8 sur RTX 16 Go"
     },
     {
-      "id": "comfy-wan2.1-i2v",
-      "label": "Wan2.1 Image→Vidéo 480p",
+      "id": "comfy-wan2.2-a14b-i2v",
+      "label": "Wan2.2 A14B Image→Vidéo (meilleur)",
       "priority": 11,
-      "workflow": "wan2_1_i2v_480p.json",
+      "workflow": "wan2_2_i2v_14b.json",
       "kind": "video",
       "files": [
         {
           "subdir": "diffusion_models",
-          "match": "wan2.1_i2v_480p_14B_fp8_e4m3fn.safetensors",
-          "alt": [
-            "wan2.1_i2v_480p_14B_fp8_scaled.safetensors",
-            "wan2.1_i2v_480p_14B_fp16.safetensors"
-          ],
-          "required": true,
-          "hf": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/tree/main/split_files/diffusion_models"
+          "match": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+          "alt": ["wan2.2_i2v_high_noise_14B_fp16.safetensors"],
+          "required": true
+        },
+        {
+          "subdir": "diffusion_models",
+          "match": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+          "alt": ["wan2.2_i2v_low_noise_14B_fp16.safetensors"],
+          "required": true
         },
         {
           "subdir": "text_encoders",
@@ -166,14 +171,40 @@
           "required": true
         }
       ],
-      "source": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged",
-      "note": "14B — préférer fp8 sur 16 Go VRAM"
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "note": "Préférer fp8_scaled sur 16 Go"
+    },
+    {
+      "id": "comfy-wan2.2-ti2v-5b",
+      "label": "Wan2.2 TI2V 5B (repli léger)",
+      "priority": 12,
+      "workflow": "wan2_2_ti2v_5b_t2v.json",
+      "kind": "video",
+      "files": [
+        {
+          "subdir": "diffusion_models",
+          "match": "wan2.2_ti2v_5B_fp16.safetensors",
+          "required": true
+        },
+        {
+          "subdir": "text_encoders",
+          "match": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "required": true
+        },
+        {
+          "subdir": "vae",
+          "match": "wan2.2_vae.safetensors",
+          "required": true
+        }
+      ],
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "note": "Hybride T2V+I2V — tient sur 8–16 Go"
     }
   ],
   "do_not": [
     "Ne pas brancher IdeogramV4 / API cloud comme moteur par défaut",
     "Ne pas exiger de clé SaaS pour générer depuis Studio",
     "Préférer int8_convrot à bf16 sur 16 Go VRAM",
-    "Préférer Wan I2V en fp8 sur 16 Go (pas fp16 14B si VRAM limite)"
+    "Wan : préférer 2.2 A14B fp8 ; TI2V 5B en repli ; éviter 2.1 si 2.2 dispo"
   ]
 }

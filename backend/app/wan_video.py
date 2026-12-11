@@ -1,4 +1,10 @@
-"""Génération vidéo locale Wan2.1 via ComfyUI (T2V 1.3B / I2V 480p)."""
+"""Génération vidéo locale Wan2.2 (priorité) via ComfyUI.
+
+Ordre de qualité / choix auto :
+1. Wan2.2 A14B MoE (high+low noise fp8) — meilleure qualité sur 16 Go
+2. Wan2.2 TI2V 5B — hybride T2V+I2V, plus léger
+3. Wan2.1 (repli) — T2V 1.3B / I2V 480p
+"""
 
 from __future__ import annotations
 
@@ -37,7 +43,6 @@ _WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
 
 
 def _prefer_wan(names: list[str]) -> str | None:
-    """Sur 16 Go : fp8 d’abord, puis fp16, puis bf16."""
     if not names:
         return None
     for pat in (r"fp8", r"int8", r"fp16", r"bf16"):
@@ -47,107 +52,219 @@ def _prefer_wan(names: list[str]) -> str | None:
     return names[0]
 
 
-def detect_wan_t2v_files() -> dict[str, str | None]:
-    diffs = _list_safetensors("diffusion_models")
+def _umt5_clip() -> str | None:
     clips = _list_safetensors("text_encoders") + _list_safetensors("clip")
+    scaled = [n for n in clips if re.search(r"umt5[_-]?xxl.*fp8", n, re.I)]
+    if scaled:
+        return _prefer_wan(scaled)
+    hit = next((n for n in clips if re.search(r"umt5[_-]?xxl", n, re.I)), None)
+    return hit
+
+
+def _wan_vae(*, prefer22: bool = True) -> str | None:
     vaes = _list_safetensors("vae")
+    if prefer22:
+        v22 = next((n for n in vaes if re.search(r"wan2\.?2[_-]?vae", n, re.I)), None)
+        if v22:
+            return v22
+    return next((n for n in vaes if re.search(r"wan[_-]?2\.?1[_-]?vae", n, re.I)), None)
+
+
+def detect_wan22_14b_t2v() -> dict[str, str | None]:
+    diffs = _list_safetensors("diffusion_models")
+    high = [
+        n
+        for n in diffs
+        if re.search(r"wan2\.?2[_-]?t2v.*high[_-]?noise.*14b", n, re.I)
+        or re.search(r"wan2\.?2[_-]?t2v[_-]?high", n, re.I)
+    ]
+    low = [
+        n
+        for n in diffs
+        if re.search(r"wan2\.?2[_-]?t2v.*low[_-]?noise.*14b", n, re.I)
+        or re.search(r"wan2\.?2[_-]?t2v[_-]?low", n, re.I)
+    ]
+    return {
+        "unet_high": _prefer_wan(high),
+        "unet_low": _prefer_wan(low),
+        "clip": _umt5_clip(),
+        "vae": _wan_vae(prefer22=False),  # 14B docs: wan_2.1_vae
+    }
+
+
+def detect_wan22_14b_i2v() -> dict[str, str | None]:
+    diffs = _list_safetensors("diffusion_models")
+    visions = _list_safetensors("clip_vision")
+    high = [
+        n
+        for n in diffs
+        if re.search(r"wan2\.?2[_-]?i2v.*high[_-]?noise.*14b", n, re.I)
+        or re.search(r"wan2\.?2[_-]?i2v[_-]?high", n, re.I)
+    ]
+    low = [
+        n
+        for n in diffs
+        if re.search(r"wan2\.?2[_-]?i2v.*low[_-]?noise.*14b", n, re.I)
+        or re.search(r"wan2\.?2[_-]?i2v[_-]?low", n, re.I)
+    ]
+    vision = next(
+        (n for n in visions if re.search(r"clip[_-]?vision[_-]?h", n, re.I)),
+        None,
+    )
+    return {
+        "unet_high": _prefer_wan(high),
+        "unet_low": _prefer_wan(low),
+        "clip": _umt5_clip(),
+        "vae": _wan_vae(prefer22=False),
+        "clip_vision": vision,
+    }
+
+
+def detect_wan22_5b() -> dict[str, str | None]:
+    diffs = _list_safetensors("diffusion_models")
+    unets = [
+        n
+        for n in diffs
+        if re.search(r"wan2\.?2[_-]?ti2v[_-]?5b", n, re.I)
+        or re.search(r"wan2\.?2[_-]?ti2v", n, re.I)
+    ]
+    return {
+        "unet": _prefer_wan(unets) or (unets[0] if unets else None),
+        "clip": _umt5_clip(),
+        "vae": _wan_vae(prefer22=True),
+    }
+
+
+def detect_wan21_t2v() -> dict[str, str | None]:
+    diffs = _list_safetensors("diffusion_models")
     unets = [
         n
         for n in diffs
         if re.search(r"wan2\.?1[_-]?t2v[_-]?1\.?3b", n, re.I)
-        or re.search(r"wan[_-]?2\.?1[_-]?t2v[_-]?1\.?3", n, re.I)
     ]
-    clip = next(
-        (n for n in clips if re.search(r"umt5[_-]?xxl", n, re.I)),
-        None,
-    )
-    if clip:
-        # Préférer fp8 scaled pour VRAM
-        scaled = [n for n in clips if re.search(r"umt5[_-]?xxl.*fp8", n, re.I)]
-        clip = _prefer_wan(scaled) or clip
-    vae = next((n for n in vaes if re.search(r"wan[_-]?2\.?1[_-]?vae", n, re.I)), None)
-    return {"unet": _prefer_wan(unets), "clip": clip, "vae": vae}
+    return {
+        "unet": _prefer_wan(unets),
+        "clip": _umt5_clip(),
+        "vae": _wan_vae(prefer22=False),
+    }
 
 
-def detect_wan_i2v_files() -> dict[str, str | None]:
+def detect_wan21_i2v() -> dict[str, str | None]:
     diffs = _list_safetensors("diffusion_models")
-    clips = _list_safetensors("text_encoders") + _list_safetensors("clip")
-    vaes = _list_safetensors("vae")
     visions = _list_safetensors("clip_vision")
     unets = [
         n
         for n in diffs
         if re.search(r"wan2\.?1[_-]?i2v[_-]?480p", n, re.I)
-        or re.search(r"wan[_-]?2\.?1[_-]?i2v[_-]?480", n, re.I)
     ]
-    clip = next(
-        (n for n in clips if re.search(r"umt5[_-]?xxl", n, re.I)),
-        None,
-    )
-    if clip:
-        scaled = [n for n in clips if re.search(r"umt5[_-]?xxl.*fp8", n, re.I)]
-        clip = _prefer_wan(scaled) or clip
-    vae = next((n for n in vaes if re.search(r"wan[_-]?2\.?1[_-]?vae", n, re.I)), None)
     vision = next(
         (n for n in visions if re.search(r"clip[_-]?vision[_-]?h", n, re.I)),
         None,
     )
     return {
         "unet": _prefer_wan(unets),
-        "clip": clip,
-        "vae": vae,
+        "clip": _umt5_clip(),
+        "vae": _wan_vae(prefer22=False),
         "clip_vision": vision,
     }
 
 
 def wan_status() -> dict[str, Any]:
-    """Disponibilité Comfy + fichiers Wan pour l’UI."""
-    t2v = detect_wan_t2v_files()
-    i2v = detect_wan_i2v_files()
     reachable = comfy_reachable()
-    t2v_ok = bool(reachable and t2v["unet"] and t2v["clip"] and t2v["vae"])
-    i2v_ok = bool(
-        reachable
-        and i2v["unet"]
-        and i2v["clip"]
-        and i2v["vae"]
-        and i2v["clip_vision"]
+    a14_t2v = detect_wan22_14b_t2v()
+    a14_i2v = detect_wan22_14b_i2v()
+    ti2v = detect_wan22_5b()
+    w21_t2v = detect_wan21_t2v()
+    w21_i2v = detect_wan21_i2v()
+
+    t2v_14 = bool(
+        a14_t2v["unet_high"] and a14_t2v["unet_low"] and a14_t2v["clip"] and a14_t2v["vae"]
     )
+    i2v_14 = bool(
+        a14_i2v["unet_high"]
+        and a14_i2v["unet_low"]
+        and a14_i2v["clip"]
+        and a14_i2v["vae"]
+        and a14_i2v["clip_vision"]
+    )
+    t2v_5 = bool(ti2v["unet"] and ti2v["clip"] and ti2v["vae"])
+    i2v_5 = t2v_5  # même modèle hybride
+    t2v_21 = bool(w21_t2v["unet"] and w21_t2v["clip"] and w21_t2v["vae"])
+    i2v_21 = bool(
+        w21_i2v["unet"] and w21_i2v["clip"] and w21_i2v["vae"] and w21_i2v["clip_vision"]
+    )
+
+    t2v_ok = reachable and (t2v_14 or t2v_5 or t2v_21)
+    i2v_ok = reachable and (i2v_14 or i2v_5 or i2v_21)
+
+    if t2v_14:
+        t2v_label = a14_t2v["unet_high"]
+        t2v_variant = "wan2.2-a14b"
+        engine = "wan2.2-a14b"
+    elif t2v_5:
+        t2v_label = ti2v["unet"]
+        t2v_variant = "wan2.2-ti2v-5b"
+        engine = "wan2.2-ti2v-5b"
+    elif t2v_21:
+        t2v_label = w21_t2v["unet"]
+        t2v_variant = "wan2.1"
+        engine = "wan2.1"
+    else:
+        t2v_label = None
+        t2v_variant = None
+        engine = None
+
+    if i2v_14:
+        i2v_label = a14_i2v["unet_high"]
+        i2v_variant = "wan2.2-a14b"
+    elif i2v_5:
+        i2v_label = ti2v["unet"]
+        i2v_variant = "wan2.2-ti2v-5b"
+    elif i2v_21:
+        i2v_label = w21_i2v["unet"]
+        i2v_variant = "wan2.1"
+    else:
+        i2v_label = None
+        i2v_variant = None
+
     reasons: list[str] = []
     if not reachable:
         reasons.append("ComfyUI fermé (8188)")
-    if not t2v["unet"]:
-        reasons.append("Manque wan2.1_t2v_1.3B (diffusion_models)")
-    if not i2v["unet"]:
-        reasons.append("Manque wan2.1_i2v_480p (diffusion_models)")
-    if not (t2v["clip"] or i2v["clip"]):
-        reasons.append("Manque umt5_xxl (text_encoders)")
-    if not (t2v["vae"] or i2v["vae"]):
-        reasons.append("Manque wan_2.1_vae")
-    if not i2v["clip_vision"]:
-        reasons.append("Manque clip_vision_h (clip_vision)")
+    if not (t2v_14 or t2v_5 or t2v_21):
+        reasons.append(
+            "Manque Wan2.2 A14B (high+low) ou TI2V 5B — HF Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+        )
+
     return {
         "comfy": reachable,
-        "t2v": {**t2v, "available": t2v_ok},
-        "i2v": {**i2v, "available": i2v_ok},
-        "available": t2v_ok or i2v_ok,
+        "engine": engine if reachable and (t2v_ok or i2v_ok) else None,
+        "t2v": {
+            "available": bool(t2v_ok),
+            "unet": t2v_label,
+            "variant": t2v_variant,
+        },
+        "i2v": {
+            "available": bool(i2v_ok),
+            "unet": i2v_label,
+            "variant": i2v_variant,
+        },
+        "available": bool(t2v_ok or i2v_ok),
         "reason": " · ".join(reasons) if reasons and not (t2v_ok or i2v_ok) else None,
         "hint": (
-            "HF Comfy-Org/Wan_2.1_ComfyUI_repackaged — T2V 1.3B ~8 Go VRAM ; "
-            "I2V 14B préfère fp8 sur 16 Go"
+            "Meilleur : Wan2.2 A14B fp8 (high+low noise). "
+            "Repli : TI2V 5B. Pack HF Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
         ),
     }
 
 
-def _clamp_length(length: int) -> int:
-    """Wan attend 4n+1 frames."""
-    length = max(5, min(int(length), 81))
+def _clamp_length(length: int, *, max_frames: int = 121) -> int:
+    length = max(5, min(int(length), max_frames))
     rem = (length - 1) % 4
     if rem:
-        length = length - rem + (4 if rem >= 2 else 0)
+        length = length - rem
         if (length - 1) % 4:
             length = ((length - 1) // 4) * 4 + 1
-    return max(5, min(length, 81))
+    return max(5, min(length, max_frames))
 
 
 def _fill_video_workflow(
@@ -161,11 +278,12 @@ def _fill_video_workflow(
     length: int,
     fps: int,
     extras: dict[str, str],
+    align: int = 16,
 ) -> dict:
     width = max(256, min(width, 1280))
     height = max(256, min(height, 720))
-    width -= width % 16
-    height -= height % 16
+    width -= width % align
+    height -= height % align
     length = _clamp_length(length)
     fps = max(8, min(int(fps), 30))
     raw = json.dumps(template)
@@ -189,7 +307,7 @@ def _fill_video_workflow(
     return json.loads(raw)
 
 
-def _wait_history(prompt_id: str, timeout_s: float = 900.0) -> dict:
+def _wait_history(prompt_id: str, timeout_s: float = 1200.0) -> dict:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         hist = _get_json(f"/history/{prompt_id}", timeout=15.0)
@@ -213,7 +331,6 @@ def _fetch_bytes(filename: str, subfolder: str, folder_type: str) -> bytes:
 
 
 def _pick_video_output(outputs: dict) -> dict[str, str]:
-    """Cherche SaveVideo / gifs / images mp4 dans l’historique Comfy."""
     candidates: list[dict[str, str]] = []
     for node_out in outputs.values():
         for key in ("videos", "gifs", "images"):
@@ -233,9 +350,103 @@ def _pick_video_output(outputs: dict) -> dict[str, str]:
                 )
     if not candidates:
         raise RuntimeError("ComfyUI n’a renvoyé aucune vidéo (SaveVideo)")
-    # Préférer mp4
     mp4 = next((c for c in candidates if c["filename"].lower().endswith(".mp4")), None)
     return mp4 or candidates[0]
+
+
+def _resolve_stack(mode: WanMode) -> tuple[str, dict[str, str], str, int]:
+    """Retourne (workflow, extras, engine_label, align_px)."""
+    if mode == "i2v":
+        a14 = detect_wan22_14b_i2v()
+        if a14["unet_high"] and a14["unet_low"] and a14["clip"] and a14["vae"] and a14["clip_vision"]:
+            return (
+                "wan2_2_i2v_14b.json",
+                {
+                    "unet_high": str(a14["unet_high"]),
+                    "unet_low": str(a14["unet_low"]),
+                    "clip": str(a14["clip"]),
+                    "vae": str(a14["vae"]),
+                    "clip_vision": str(a14["clip_vision"]),
+                },
+                "wan2.2-a14b",
+                16,
+            )
+        five = detect_wan22_5b()
+        if five["unet"] and five["clip"] and five["vae"]:
+            return (
+                "wan2_2_ti2v_5b_i2v.json",
+                {
+                    "unet": str(five["unet"]),
+                    "clip": str(five["clip"]),
+                    "vae": str(five["vae"]),
+                },
+                "wan2.2-ti2v-5b",
+                32,
+            )
+        legacy = detect_wan21_i2v()
+        if (
+            legacy["unet"]
+            and legacy["clip"]
+            and legacy["vae"]
+            and legacy["clip_vision"]
+        ):
+            return (
+                "wan2_1_i2v_480p.json",
+                {
+                    "unet": str(legacy["unet"]),
+                    "clip": str(legacy["clip"]),
+                    "vae": str(legacy["vae"]),
+                    "clip_vision": str(legacy["clip_vision"]),
+                },
+                "wan2.1",
+                16,
+            )
+        raise FileNotFoundError(
+            "Wan I2V manquant — installez Wan2.2 A14B i2v high+low (fp8) "
+            "ou TI2V 5B (Comfy-Org/Wan_2.2_ComfyUI_Repackaged)"
+        )
+
+    a14 = detect_wan22_14b_t2v()
+    if a14["unet_high"] and a14["unet_low"] and a14["clip"] and a14["vae"]:
+        return (
+            "wan2_2_t2v_14b.json",
+            {
+                "unet_high": str(a14["unet_high"]),
+                "unet_low": str(a14["unet_low"]),
+                "clip": str(a14["clip"]),
+                "vae": str(a14["vae"]),
+            },
+            "wan2.2-a14b",
+            16,
+        )
+    five = detect_wan22_5b()
+    if five["unet"] and five["clip"] and five["vae"]:
+        return (
+            "wan2_2_ti2v_5b_t2v.json",
+            {
+                "unet": str(five["unet"]),
+                "clip": str(five["clip"]),
+                "vae": str(five["vae"]),
+            },
+            "wan2.2-ti2v-5b",
+            32,
+        )
+    legacy = detect_wan21_t2v()
+    if legacy["unet"] and legacy["clip"] and legacy["vae"]:
+        return (
+            "wan2_1_t2v_1_3b.json",
+            {
+                "unet": str(legacy["unet"]),
+                "clip": str(legacy["clip"]),
+                "vae": str(legacy["vae"]),
+            },
+            "wan2.1",
+            16,
+        )
+    raise FileNotFoundError(
+        "Wan T2V manquant — installez Wan2.2 A14B t2v high+low (fp8) "
+        "ou TI2V 5B (Comfy-Org/Wan_2.2_ComfyUI_Repackaged)"
+    )
 
 
 def generate_wan_video(
@@ -246,71 +457,47 @@ def generate_wan_video(
     width: int = 832,
     height: int = 480,
     seed: int = 0,
-    length: int = 33,
+    length: int = 49,
     fps: int = 16,
     init_image: Image.Image | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Lance Wan via Comfy et renvoie (octets vidéo, meta)."""
     if not comfy_reachable():
         raise ConnectionError(
             "ComfyUI injoignable — ouvrez Comfy Desktop (API http://127.0.0.1:8188)"
         )
     if not (prompt or "").strip() and mode == "t2v":
         raise ValueError("Prompt requis pour Wan texte→vidéo")
+    if mode == "i2v" and init_image is None:
+        raise ValueError("Image source requise pour Wan image→vidéo")
 
+    wf_name, extras, engine, align = _resolve_stack(mode)
     if mode == "i2v":
-        files = detect_wan_i2v_files()
-        if not files["unet"]:
-            raise FileNotFoundError(
-                "Modèle Wan I2V manquant — placez wan2.1_i2v_480p_*.safetensors "
-                "dans diffusion_models (fp8 recommandé sur 16 Go)"
-            )
-        if not files["clip"] or not files["vae"] or not files["clip_vision"]:
-            raise FileNotFoundError(
-                "Fichiers Wan I2V incomplets (umt5_xxl + wan_2.1_vae + clip_vision_h)"
-            )
-        if init_image is None:
-            raise ValueError("Image source requise pour Wan image→vidéo")
-        wf_name = "wan2_1_i2v_480p.json"
-        extras = {
-            "unet": str(files["unet"]),
-            "clip": str(files["clip"]),
-            "vae": str(files["vae"]),
-            "clip_vision": str(files["clip_vision"]),
-            "init_image": upload_image_to_comfy(
-                init_image.convert("RGBA"),
-                f"studio_wan_{uuid.uuid4().hex[:10]}.png",
-            ),
-        }
-    else:
-        files = detect_wan_t2v_files()
-        if not files["unet"]:
-            raise FileNotFoundError(
-                "Modèle Wan T2V manquant — placez wan2.1_t2v_1.3B_*.safetensors "
-                "dans diffusion_models"
-            )
-        if not files["clip"] or not files["vae"]:
-            raise FileNotFoundError(
-                "Fichiers Wan T2V incomplets (umt5_xxl + wan_2.1_vae)"
-            )
-        wf_name = "wan2_1_t2v_1_3b.json"
-        extras = {
-            "unet": str(files["unet"]),
-            "clip": str(files["clip"]),
-            "vae": str(files["vae"]),
-        }
+        extras = dict(extras)
+        extras["init_image"] = upload_image_to_comfy(
+            init_image.convert("RGBA"),  # type: ignore[union-attr]
+            f"studio_wan_{uuid.uuid4().hex[:10]}.png",
+        )
+
+    # 5B : fps natif 24 ; 14B : 16 ok
+    if engine == "wan2.2-ti2v-5b" and fps == 16:
+        fps = 24
+    if engine == "wan2.2-a14b" and width > 832:
+        # garder 832×480 par défaut sur 16 Go pour A14B
+        width, height = 832, 480
 
     template = json.loads((_WORKFLOWS / wf_name).read_text(encoding="utf-8"))
+    used_seed = seed if seed else int(uuid.uuid4().int % (2**31))
     graph = _fill_video_workflow(
         copy.deepcopy(template),
         prompt=(prompt or "subtle natural motion, gentle camera drift").strip(),
         negative=negative_prompt.strip() or _DEFAULT_NEGATIVE,
         width=width,
         height=height,
-        seed=seed if seed else int(uuid.uuid4().int % (2**31)),
+        seed=used_seed,
         length=length,
         fps=fps,
         extras=extras,
+        align=align,
     )
 
     client_id = str(uuid.uuid4())
@@ -330,7 +517,7 @@ def generate_wan_video(
     if not prompt_id:
         raise RuntimeError(f"Réponse Comfy invalide : {queued}")
 
-    entry = _wait_history(prompt_id, timeout_s=900.0)
+    entry = _wait_history(prompt_id, timeout_s=1200.0)
     status = entry.get("status") or {}
     if status.get("status_str") == "error" or status.get("completed") is False:
         messages = status.get("messages") or entry.get("messages") or status
@@ -341,20 +528,21 @@ def generate_wan_video(
         meta_file["filename"], meta_file["subfolder"], meta_file["type"]
     )
     length_clamped = _clamp_length(length)
+    unet_note = extras.get("unet_high") or extras.get("unet")
     meta = {
-        "engine": "comfyui-wan2.1",
+        "engine": f"comfyui-{engine}",
         "mode": mode,
         "prompt": prompt,
         "negative_prompt": negative_prompt or _DEFAULT_NEGATIVE,
-        "seed": graph["3"]["inputs"]["seed"],
-        "width": width - (width % 16),
-        "height": height - (height % 16),
+        "seed": used_seed,
+        "width": width - (width % align),
+        "height": height - (height % align),
         "length": length_clamped,
         "fps": fps,
         "duration_s": round(length_clamped / max(fps, 1), 2),
-        "unet": extras.get("unet"),
+        "unet": unet_note,
         "comfy_prompt_id": prompt_id,
         "filename": meta_file["filename"],
-        "note": f"Wan2.1 {mode.upper()} via ComfyUI ({extras.get('unet')}).",
+        "note": f"Wan {engine} {mode.upper()} via ComfyUI ({unet_note}).",
     }
     return data, meta

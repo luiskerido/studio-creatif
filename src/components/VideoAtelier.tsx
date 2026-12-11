@@ -181,7 +181,7 @@ export function VideoAtelier() {
   const [wanStatus, setWanStatus] = useState<WanStatus | null>(null);
   const [wanMode, setWanMode] = useState<"t2v" | "i2v">("i2v");
   const [wanPrompt, setWanPrompt] = useState("");
-  const [wanLength, setWanLength] = useState(33);
+  const [wanLength, setWanLength] = useState(49);
   const [wanBusy, setWanBusy] = useState(false);
   const [wanVideoUrl, setWanVideoUrl] = useState<string | null>(null);
   const [wanPosterUrl, setWanPosterUrl] = useState<string | null>(null);
@@ -702,7 +702,7 @@ export function VideoAtelier() {
           <span className="meta chrome-hints">
             {ffmpegOk ? "ffmpeg premium prêt" : "ffmpeg manquant"}
             {wanStatus?.available
-              ? " · Wan2.1 prêt"
+              ? ` · Wan ${wanStatus.engine?.replace("wan", "") ?? "prêt"}`
               : wanStatus
                 ? " · Wan à installer"
                 : ""}
@@ -882,19 +882,22 @@ export function VideoAtelier() {
             <section className="panel-section panel-section--flush">
               <h2>Wan AI (local)</h2>
               <p className="guide">
-                Wan2.1 via Comfy — texte→vidéo (1.3B) ou image→vidéo (480p). Aucun cloud.
+                Wan2.2 via Comfy — priorité A14B (meilleure qualité), sinon TI2V 5B.
+                Texte ou image → vidéo, 100 % local.
               </p>
               <button type="button" className="btn" onClick={() => void refreshWan()}>
                 Actualiser modèles
               </button>
               {wanStatus ? (
                 <p className="meta" style={{ marginTop: 10 }}>
+                  Moteur : {wanStatus.engine ?? "—"}
+                  <br />
                   {wanStatus.t2v.available
-                    ? `T2V · ${wanStatus.t2v.unet}`
+                    ? `T2V · ${wanStatus.t2v.variant} · ${wanStatus.t2v.unet}`
                     : "T2V · modèles manquants"}
                   <br />
                   {wanStatus.i2v.available
-                    ? `I2V · ${wanStatus.i2v.unet}`
+                    ? `I2V · ${wanStatus.i2v.variant} · ${wanStatus.i2v.unet}`
                     : "I2V · modèles manquants"}
                   {wanStatus.reason ? (
                     <>
@@ -995,7 +998,8 @@ export function VideoAtelier() {
                 </button>
               ) : null}
               <p className="guide" style={{ marginTop: 12 }}>
-                Modèles HF : Comfy-Org/Wan_2.1 — T2V 1.3B (~8 Go), I2V 14B fp8 sur 16 Go.
+                Pack HF : Comfy-Org/Wan_2.2_ComfyUI_Repackaged — A14B high+low fp8
+                (meilleur) ou TI2V 5B (plus léger).
               </p>
             </section>
           ) : null}

@@ -28,7 +28,7 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 - [x] Import handoffs `_handoffs/video` + images + bed audio
 - [x] Looks (cinéma, punchy, doux, clean) + titres
 - [x] Export MP4 premium local (ffmpeg : zoom/pan, xfade, titre, audio)
-- [x] Image / texte → clip IA local **Wan2.1** via Comfy (T2V 1.3B + I2V 480p)
+- [x] Image / texte → clip IA local **Wan2.2** via Comfy (A14B MoE prioritaire, TI2V 5B en repli)
 
 ### 5.3 Atelier 3D
 - [x] Image isolée → mesh relief local (toujours dispo) + TripoSR optionnel
