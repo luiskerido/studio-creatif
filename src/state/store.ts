@@ -71,6 +71,8 @@ const initial: ProjectState = {
   strength: 0.65,
   genMode: "txt2img",
   generating: false,
+  jobProgress: null as number | null,
+  jobPhase: "" as string,
   status: "Prêt — démarrez le moteur local si besoin",
   engineLabel: "—",
   cuda: false,
@@ -110,6 +112,7 @@ interface Actions {
   setCurves: (c: Partial<CurvesState>) => void;
   setName: (name: string) => void;
   setStatus: (s: string) => void;
+  setJobProgress: (percent: number | null, phase?: string) => void;
   setMaskDataUrl: (url: string | null) => void;
   setSelection: (sel: ProjectState["selection"]) => void;
   setPanelTab: (tab: PanelTab) => void;
@@ -187,6 +190,21 @@ export const useStudio = create<StudioStore>((set, get) => ({
   setCurves: (c) => set({ curves: { ...get().curves, ...c } }),
   setName: (name) => set({ name }),
   setStatus: (status) => set({ status }),
+  setJobProgress: (percent, phase) =>
+    set({
+      jobProgress: percent,
+      jobPhase: phase ?? "",
+      ...(percent != null
+        ? {
+            status:
+              phase && percent < 100
+                ? `${phase} · ${percent} %`
+                : percent >= 100
+                  ? "Terminé"
+                  : `Progression · ${percent} %`,
+          }
+        : {}),
+    }),
   setMaskDataUrl: (maskDataUrl) => set({ maskDataUrl }),
   setSelection: (selection) => set({ selection }),
   setPanelTab: (panelTab) => set({ panelTab }),
@@ -435,7 +453,7 @@ export const useStudio = create<StudioStore>((set, get) => ({
       return;
     }
 
-    set({ generating: true, status: "Génération en cours…" });
+    set({ generating: true, status: "Génération en cours…", jobProgress: 1, jobPhase: "démarrage" });
     try {
       const { dataUrl, meta } = await generateImage({
         prompt,
@@ -448,6 +466,7 @@ export const useStudio = create<StudioStore>((set, get) => ({
         modelId: latest.modelId,
         initDataUrl,
         maskDataUrl: mode === "inpaint" ? latest.maskDataUrl : null,
+        onProgress: (p) => get().setJobProgress(p.percent, p.phase),
       });
 
       rememberPrompt(get, set, latest.prompt.trim());
@@ -462,6 +481,8 @@ export const useStudio = create<StudioStore>((set, get) => ({
         });
         set({
           generating: false,
+          jobProgress: null,
+          jobPhase: "",
           status: `Zone regénérée — seed ${meta?.seed ?? "?"}`,
           maskDataUrl: null,
         });
@@ -479,12 +500,16 @@ export const useStudio = create<StudioStore>((set, get) => ({
         });
         set({
           generating: false,
+          jobProgress: null,
+          jobPhase: "",
           status: `Calque ajouté — ${meta?.engine ?? "studio"} · seed ${meta?.seed ?? "?"}`,
         });
       }
     } catch (e) {
       set({
         generating: false,
+        jobProgress: null,
+        jobPhase: "",
         status: e instanceof Error ? e.message : "Erreur de génération",
       });
     }
@@ -672,9 +697,13 @@ export const useStudio = create<StudioStore>((set, get) => ({
       set({ status: "Aucun calque actif" });
       return;
     }
-    set({ status: "Upscale…" });
+    set({ status: "Upscale…", generating: true, jobProgress: 1, jobPhase: "upscale" });
     try {
-      const { dataUrl, width, height, note } = await upscaleImage(active.src, true);
+      const { dataUrl, width, height, note } = await upscaleImage(
+        active.src,
+        true,
+        (p) => get().setJobProgress(p.percent, p.phase),
+      );
       get().pushHistory();
       const patch: Partial<Layer> = { src: dataUrl };
       if (width && height) {
@@ -686,9 +715,19 @@ export const useStudio = create<StudioStore>((set, get) => ({
         });
       }
       get().updateLayer(active.id, patch);
-      set({ status: note || "Upscale 2× terminé" });
+      set({
+        status: note || "Upscale 2× terminé",
+        generating: false,
+        jobProgress: null,
+        jobPhase: "",
+      });
     } catch (e) {
-      set({ status: e instanceof Error ? e.message : "Upscale échoué" });
+      set({
+        status: e instanceof Error ? e.message : "Upscale échoué",
+        generating: false,
+        jobProgress: null,
+        jobPhase: "",
+      });
     }
   },
 

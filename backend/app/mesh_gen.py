@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from PIL import Image
 
-MeshEngine = Literal["relief", "triposr"]
+MeshEngine = Literal["relief", "triposr"]  # Hunyuan passe par photo3d_bridge
 
 
 def list_3d_handoffs(projects_root: Path) -> list[dict[str, Any]]:
@@ -61,16 +61,35 @@ def mesh_status() -> dict[str, Any]:
     except Exception:
         pass
     tsr = triposr_available()
+    photo3d: dict[str, Any] = {}
+    try:
+        from .photo3d_bridge import probe_photo3d_engines
+
+        photo3d = probe_photo3d_engines()
+    except Exception as exc:  # noqa: BLE001
+        photo3d = {"available": False, "engines": {}, "probe_error": str(exc)}
+
+    hy = (photo3d.get("engines") or {}).get("hunyuan21") or {}
+    hy0 = (photo3d.get("engines") or {}).get("hunyuan") or {}
+    hunyuan_ok = bool(hy.get("available") or hy0.get("available"))
+    if hunyuan_ok:
+        hint = "Hunyuan3D local prêt (Photo3D) · relief Studio · export Bambu"
+    elif tsr:
+        hint = "TripoSR prêt · relief Studio"
+    else:
+        hint = "Relief local · branchez Photo3D/Hunyuan pour un vrai volume"
+
     return {
         "relief": True,
         "triposr": tsr,
+        "hunyuan21": bool(hy.get("available")),
+        "hunyuan": bool(hy0.get("available")),
+        "photo3d": photo3d,
+        "bambu_available": bool(photo3d.get("bambu_available")),
+        "bambu_studio": photo3d.get("bambu_studio"),
         "cuda": cuda,
         "gpu": gpu,
-        "hint": (
-            "TripoSR prêt"
-            if tsr
-            else "Relief local toujours dispo — TripoSR optionnel (pip + stabilityai/TripoSR)"
-        ),
+        "hint": hint,
     }
 
 

@@ -185,6 +185,7 @@ def generate_studio_image(
     strength: float = 0.65,
     negative_prompt: str = "",
     model_id: str | None = None,
+    on_progress: object | None = None,
 ) -> tuple[Image.Image, dict]:
     """Generate an editable RGB image and metadata.
 
@@ -293,6 +294,7 @@ def generate_studio_image(
                         init_image=init_image,
                         mask_image=mask_image,
                         strength=strength,
+                        on_progress=on_progress,
                     )
                     engine = "comfyui"
                     note = cmeta.get("note") or "Généré via ComfyUI."

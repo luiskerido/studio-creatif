@@ -2,7 +2,7 @@
   "3": {
     "class_type": "KSampler",
     "inputs": {
-      "cfg": 5,
+      "cfg": "{{CFG}}",
       "denoise": 1,
       "latent_image": ["55", 0],
       "model": ["48", 0],
@@ -11,7 +11,7 @@
       "sampler_name": "uni_pc",
       "scheduler": "simple",
       "seed": "{{SEED}}",
-      "steps": 20
+      "steps": "{{STEPS}}"
     }
   },
   "6": {

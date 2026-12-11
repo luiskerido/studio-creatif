@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchHandoffImage,
+  fetchWanHistory,
   fetchWanStatus,
   generateWanVideo,
   listVideoHandoffs,
@@ -8,6 +9,14 @@ import {
   type VideoHandoff,
   type WanStatus,
 } from "../lib/api";
+import {
+  CAMERA_PRESETS,
+  composeVideoPrompt,
+  EMPTY_VIDEO_PARTS,
+  MOTION_PRESETS,
+  suggestNegative,
+  type VideoPromptParts,
+} from "../lib/videoPromptGuide";
 import { useStudio } from "../state/store";
 import { WithHelp } from "./HelpPin";
 
@@ -41,7 +50,7 @@ type PanelTab = "media" | "wan" | "edit" | "export";
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "media", label: "Médias" },
-  { id: "wan", label: "Wan AI" },
+  { id: "wan", label: "Clip IA" },
   { id: "edit", label: "Plan" },
   { id: "export", label: "Export" },
 ];
@@ -81,7 +90,7 @@ const LOOKS: {
   },
   {
     id: "punchy",
-    label: "Punchy",
+    label: "Dynamique",
     apply: (c, i, n) => ({
       effect: "none",
       transition: i < n - 1 ? "wipeleft" : "cut",
@@ -100,7 +109,7 @@ const LOOKS: {
   },
   {
     id: "clean",
-    label: "Clean cut",
+    label: "Coupes nettes",
     apply: () => ({
       effect: "none",
       transition: "cut",
@@ -163,6 +172,7 @@ async function posterFromVideoUrl(url: string): Promise<string> {
 
 export function VideoAtelier() {
   const setStatus = useStudio((s) => s.setStatus);
+  const setJobProgress = useStudio((s) => s.setJobProgress);
   const [clips, setClips] = useState<VidClip[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelTab, setPanelTab] = useState<PanelTab>("media");
@@ -181,13 +191,33 @@ export function VideoAtelier() {
   const [wanStatus, setWanStatus] = useState<WanStatus | null>(null);
   const [wanMode, setWanMode] = useState<"t2v" | "i2v">("i2v");
   const [wanPrompt, setWanPrompt] = useState("");
+  const [wanNegative, setWanNegative] = useState("");
+  const [wanParts, setWanParts] = useState<VideoPromptParts>({ ...EMPTY_VIDEO_PARTS });
   const [wanLength, setWanLength] = useState(49);
+  const [wanFps, setWanFps] = useState(16);
+  const [wanSeed, setWanSeed] = useState(0);
+  const [wanQuality, setWanQuality] = useState<"fast" | "balanced" | "quality">(
+    "balanced",
+  );
+  const [wanEngine, setWanEngine] = useState<string>("");
+  const [wanRes, setWanRes] = useState<"480p" | "720p">("480p");
+  const [wanLora, setWanLora] = useState("");
+  const [wanLoraStrength, setWanLoraStrength] = useState(0.8);
+  const [wanHistory, setWanHistory] = useState<
+    { name: string; path: string; size: number; mtime: number }[]
+  >([]);
   const [wanBusy, setWanBusy] = useState(false);
   const [wanVideoUrl, setWanVideoUrl] = useState<string | null>(null);
   const [wanPosterUrl, setWanPosterUrl] = useState<string | null>(null);
+  /** Photo dédiée image→vidéo (indépendante du plan timeline si besoin). */
+  const [i2vSource, setI2vSource] = useState<{
+    dataUrl: string;
+    name: string;
+  } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const i2vFileRef = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLInputElement>(null);
   const rafRef = useRef<number>(0);
   const lastTs = useRef<number>(0);
@@ -199,6 +229,12 @@ export function VideoAtelier() {
     [clips],
   );
   const selected = clips.find((c) => c.id === selectedId) ?? null;
+  const i2vImage =
+    i2vSource?.dataUrl ??
+    (selected && selected.kind !== "video" ? selected.dataUrl : null);
+  const i2vName =
+    i2vSource?.name ??
+    (selected && selected.kind !== "video" ? selected.name : null);
 
   const refreshHandoffs = useCallback(async () => {
     try {
@@ -213,11 +249,16 @@ export function VideoAtelier() {
 
   const refreshWan = useCallback(async () => {
     try {
-      setWanStatus(await fetchWanStatus());
+      const st = await fetchWanStatus();
+      setWanStatus(st);
+      if (!wanEngine && st.engines?.length) {
+        setWanEngine(st.engines[0]);
+      }
+      setWanHistory(await fetchWanHistory());
     } catch {
       setWanStatus(null);
     }
-  }, []);
+  }, [wanEngine]);
 
   useEffect(() => {
     void refreshHandoffs();
@@ -408,6 +449,17 @@ export function VideoAtelier() {
     addDataUrl(await readFileAsDataUrl(file), file.name.replace(/\.[^.]+$/, "") || "Import");
   };
 
+  const onLoadI2vPhoto = async (file: File) => {
+    const dataUrl = await readFileAsDataUrl(file);
+    const name = file.name.replace(/\.[^.]+$/, "") || "Photo source";
+    setI2vSource({ dataUrl, name });
+    const clip = defaultClip(dataUrl, name, 2.8);
+    setClips((prev) => [...prev, clip]);
+    setSelectedId(clip.id);
+    setWanMode("i2v");
+    setStatus(`Photo source prête : ${name}`);
+  };
+
   const addHandoff = async (h: VideoHandoff) => {
     setBusy(true);
     try {
@@ -485,6 +537,14 @@ export function VideoAtelier() {
     });
   };
 
+  const applyWanCoach = () => {
+    const composed = composeVideoPrompt(wanParts);
+    if (composed) setWanPrompt(composed);
+    const neg = suggestNegative(wanParts);
+    setWanNegative(neg);
+    setStatus("Prompt prêt — vérifiez le sujet et le mouvement");
+  };
+
   const runWanGenerate = async () => {
     const modeOk =
       wanMode === "t2v" ? wanStatus?.t2v.available : wanStatus?.i2v.available;
@@ -492,43 +552,56 @@ export function VideoAtelier() {
       setStatus(wanStatus?.reason || "Wan indisponible — Comfy + modèles requis");
       return;
     }
-    if (wanMode === "t2v" && !wanPrompt.trim()) {
+    const promptFinal = wanPrompt.trim() || composeVideoPrompt(wanParts).trim();
+    if (wanMode === "t2v" && !promptFinal) {
       setStatus("Décrivez la scène et le mouvement (prompt Wan)");
       return;
     }
-    if (wanMode === "i2v" && !selected?.dataUrl) {
-      setStatus("Sélectionnez un plan image source pour image→vidéo");
+    if (wanMode === "i2v" && !i2vImage) {
+      setStatus("Chargez une photo source pour image→vidéo");
       return;
     }
+    const resW = wanRes === "720p" ? 1280 : 832;
+    const resH = wanRes === "720p" ? 720 : 480;
     setWanBusy(true);
     setBusy(true);
+    setJobProgress(1, "Wan");
     setStatus(
       wanMode === "i2v"
-        ? "Wan image→vidéo… (quelques minutes sur GPU local)"
-        : "Wan texte→vidéo… (quelques minutes sur GPU local)",
+        ? "Image → vidéo en cours… (progression en bas)"
+        : "Texte → vidéo en cours… (progression en bas)",
     );
     try {
       const { blob, meta } = await generateWanVideo({
-        prompt: wanPrompt.trim(),
+        prompt: promptFinal,
+        negative_prompt: wanNegative.trim(),
         mode: wanMode,
         length: wanLength,
-        width: 832,
-        height: 480,
-        image_b64: wanMode === "i2v" ? selected?.dataUrl : null,
+        fps: wanFps,
+        seed: wanSeed,
+        width: resW,
+        height: resH,
+        image_b64: wanMode === "i2v" ? i2vImage : null,
+        engine_prefer: wanEngine || null,
+        quality: wanQuality,
+        lora_name: wanLora,
+        lora_strength: wanLoraStrength,
+        onProgress: (p) => setJobProgress(p.percent, p.phase),
       });
       if (wanVideoUrl) URL.revokeObjectURL(wanVideoUrl);
       const url = URL.createObjectURL(blob);
       setWanVideoUrl(url);
+      const usedFps =
+        typeof meta?.fps === "number" ? Number(meta.fps) : wanFps;
       const dur =
         typeof meta?.duration_s === "number"
           ? Number(meta.duration_s)
-          : wanLength / 16;
+          : wanLength / Math.max(usedFps, 1);
       let poster =
-        wanMode === "i2v" && selected?.dataUrl
-          ? selected.dataUrl
+        wanMode === "i2v" && i2vImage
+          ? i2vImage
           : await posterFromVideoUrl(url).catch(() => "");
       if (!poster) {
-        // fallback 1×1
         const c = document.createElement("canvas");
         c.width = 4;
         c.height = 4;
@@ -537,7 +610,10 @@ export function VideoAtelier() {
       setWanPosterUrl(poster);
       const clip: VidClip = {
         id: uid(),
-        name: wanMode === "i2v" ? `Wan · ${selected?.name ?? "I2V"}` : "Wan · T2V",
+        name:
+          wanMode === "i2v"
+            ? `Clip · ${i2vName ?? "image"}`
+            : "Clip · texte",
         dataUrl: poster,
         videoUrl: url,
         kind: "video",
@@ -551,6 +627,7 @@ export function VideoAtelier() {
       setClips((prev) => [...prev, clip]);
       setSelectedId(clip.id);
       setPanelTab("edit");
+      void refreshWan();
       const a = document.createElement("a");
       a.href = url;
       a.download = `wan-${wanMode}.mp4`;
@@ -565,6 +642,7 @@ export function VideoAtelier() {
     } finally {
       setWanBusy(false);
       setBusy(false);
+      setJobProgress(null);
     }
   };
 
@@ -700,11 +778,11 @@ export function VideoAtelier() {
             {selected ? ` · ${selected.name}` : ""}
           </span>
           <span className="meta chrome-hints">
-            {ffmpegOk ? "ffmpeg premium prêt" : "ffmpeg manquant"}
+            {ffmpegOk ? "Export MP4 prêt" : "ffmpeg manquant"}
             {wanStatus?.available
-              ? ` · Wan ${wanStatus.engine?.replace("wan", "") ?? "prêt"}`
+              ? ` · Clip IA prêt`
               : wanStatus
-                ? " · Wan à installer"
+                ? " · Clip IA à installer"
                 : ""}
             {audioName ? ` · ${audioName}` : ""}
           </span>
@@ -879,40 +957,54 @@ export function VideoAtelier() {
           ) : null}
 
           {panelTab === "wan" ? (
-            <section className="panel-section panel-section--flush">
-              <h2>Wan AI (local)</h2>
-              <p className="guide">
-                Wan2.2 via Comfy — priorité A14B (meilleure qualité), sinon TI2V 5B.
-                Texte ou image → vidéo, 100 % local.
-              </p>
-              <button type="button" className="btn" onClick={() => void refreshWan()}>
-                Actualiser modèles
-              </button>
+            <section className="panel-section panel-section--flush wan-panel">
+              <div className="prompt-guide__head">
+                <h2>Clip IA (Wan local)</h2>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void refreshWan()}
+                >
+                  Actualiser
+                </button>
+              </div>
+
+              <div className="engine-card">
+                <strong>
+                  Moteur ·{" "}
+                  {wanEngine === "wan2.2-a14b" ||
+                  (!wanEngine && wanStatus?.engine?.includes("a14b"))
+                    ? "Wan2.2 A14B"
+                    : wanEngine === "wan2.2-ti2v-5b"
+                      ? "Wan2.2 TI2V 5B"
+                      : wanEngine || wanStatus?.engine || "Wan2.2"}
+                </strong>
+                <p className="field-hint">
+                  Via ComfyUI local (:8188). Pas de cloud. Une photo nette +
+                  mouvement précis donne le meilleur résultat.
+                </p>
+              </div>
+
               {wanStatus ? (
-                <p className="meta" style={{ marginTop: 10 }}>
-                  Moteur : {wanStatus.engine ?? "—"}
-                  <br />
-                  {wanStatus.t2v.available
-                    ? `T2V · ${wanStatus.t2v.variant} · ${wanStatus.t2v.unet}`
-                    : "T2V · modèles manquants"}
-                  <br />
-                  {wanStatus.i2v.available
-                    ? `I2V · ${wanStatus.i2v.variant} · ${wanStatus.i2v.unet}`
-                    : "I2V · modèles manquants"}
-                  {wanStatus.reason ? (
-                    <>
-                      <br />
-                      {wanStatus.reason}
-                    </>
-                  ) : null}
+                <p className="meta wan-panel__status">
+                  {wanStatus.available
+                    ? "Prêt"
+                    : wanStatus.reason || "Modèles manquants"}
+                  {wanStatus.t2v.available ? " · texte→vidéo" : ""}
+                  {wanStatus.i2v.available ? " · image→vidéo" : ""}
                 </p>
               ) : (
-                <p className="guide" style={{ marginTop: 10 }}>
-                  Moteur hors ligne — lancez `npm run engine` + Comfy Desktop.
+                <p className="guide guide--warn">
+                  Hors ligne — démarrez le moteur Studio et Comfy Desktop.
                 </p>
               )}
 
-              <div className="chip-row" style={{ marginTop: 12 }}>
+              <h3 className="wan-panel__h3">Mode</h3>
+              <p className="field-hint">
+                Image→vidéo : anime une photo. Texte→vidéo : invente tout depuis
+                le prompt (plus risqué).
+              </p>
+              <div className="chip-row" role="group" aria-label="Mode">
                 <button
                   type="button"
                   className={`chip${wanMode === "i2v" ? " active" : ""}`}
@@ -931,28 +1023,255 @@ export function VideoAtelier() {
                 </button>
               </div>
 
-              <div className="field" style={{ marginTop: 12 }}>
-                <label htmlFor="wanPrompt">
-                  {wanMode === "i2v"
-                    ? "Mouvement (prompt)"
-                    : "Scène + mouvement"}
-                </label>
-                <textarea
-                  id="wanPrompt"
-                  rows={4}
-                  value={wanPrompt}
-                  onChange={(e) => setWanPrompt(e.target.value)}
-                  placeholder={
-                    wanMode === "i2v"
-                      ? "ex. lent travelling avant, vent dans les cheveux, lumière douce"
-                      : "ex. un renard court dans la neige, travelling latéral, jour"
-                  }
-                />
+              {wanMode === "i2v" ? (
+                <>
+                  <h3 className="wan-panel__h3">Photo source</h3>
+                  <p className="field-hint">
+                    Chargez la photo à animer ici. Elle est aussi ajoutée à la
+                    timeline. Sujet isolé, bien cadré = plus fiable.
+                  </p>
+                  <div className="wan-source">
+                    {i2vImage ? (
+                      <div
+                        className="wan-source__thumb"
+                        style={{ backgroundImage: `url(${i2vImage})` }}
+                        role="img"
+                        aria-label={i2vName || "Photo source"}
+                      />
+                    ) : (
+                      <div className="wan-source__thumb wan-source__thumb--empty">
+                        Aucune
+                        <br />
+                        photo
+                      </div>
+                    )}
+                    <div className="wan-source__body">
+                      <span className="wan-source__name">
+                        {i2vName || "Pas encore de photo"}
+                      </span>
+                      <WithHelp help="Ouvre l’explorateur pour choisir une image (JPG/PNG/WebP). C’est la base du clip image→vidéo.">
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => i2vFileRef.current?.click()}
+                        >
+                          Charger une photo
+                        </button>
+                      </WithHelp>
+                      {selected &&
+                      selected.kind !== "video" &&
+                      selected.dataUrl !== i2vSource?.dataUrl ? (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() =>
+                            setI2vSource({
+                              dataUrl: selected.dataUrl,
+                              name: selected.name,
+                            })
+                          }
+                        >
+                          Utiliser le plan sélectionné
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                  <input
+                    ref={i2vFileRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void onLoadI2vPhoto(f);
+                      e.target.value = "";
+                    }}
+                  />
+                </>
+              ) : null}
+
+              {(wanStatus?.engines?.length ?? 0) > 1 ? (
+                <div className="field">
+                  <label htmlFor="wanEngine">Qualité moteur</label>
+                  <select
+                    id="wanEngine"
+                    value={wanEngine}
+                    onChange={(e) => setWanEngine(e.target.value)}
+                  >
+                    {(wanStatus?.engines ?? []).map((e) => (
+                      <option key={e} value={e}>
+                        {e === "wan2.2-a14b"
+                          ? "Meilleure (A14B)"
+                          : e === "wan2.2-ti2v-5b"
+                            ? "Plus légère (5B)"
+                            : "Repli Wan 2.1"}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="field-hint">
+                    A14B = meilleure qualité (plus lente). 5B = plus rapide, moins
+                    fidèle.
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="prompt-guide__body">
+                <h3 className="wan-panel__h3">Scène</h3>
+                <p className="field-hint">
+                  Remplissez sujet / lieu / mouvement, puis « Remplir le prompt »
+                  — ou écrivez directement en bas.
+                </p>
+                <div className="prompt-fields">
+                  <div className="field">
+                    <label htmlFor="wanSubject">Sujet</label>
+                    <input
+                      id="wanSubject"
+                      value={wanParts.subject}
+                      onChange={(e) =>
+                        setWanParts((p) => ({ ...p, subject: e.target.value }))
+                      }
+                      placeholder="ex. baleine à bosse, grand corps, nageoires caudales"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wanSetting">Lieu</label>
+                    <input
+                      id="wanSetting"
+                      value={wanParts.setting}
+                      onChange={(e) =>
+                        setWanParts((p) => ({ ...p, setting: e.target.value }))
+                      }
+                      placeholder="ex. surface de l’océan, plein jour"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wanMotion">Mouvement</label>
+                    <input
+                      id="wanMotion"
+                      value={wanParts.motion}
+                      onChange={(e) =>
+                        setWanParts((p) => ({ ...p, motion: e.target.value }))
+                      }
+                      placeholder="ex. sort de l’eau, grosse éclaboussure"
+                    />
+                    <div className="chip-row" role="group" aria-label="Préréglages mouvement">
+                      {MOTION_PRESETS.slice(0, 4).map((c) => (
+                        <button
+                          key={c.label}
+                          type="button"
+                          className={`chip chip-sm${wanParts.motion === c.value ? " active" : ""}`}
+                          onClick={() =>
+                            setWanParts((p) => ({ ...p, motion: c.value }))
+                          }
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wanCamera">Caméra</label>
+                    <input
+                      id="wanCamera"
+                      value={wanParts.camera}
+                      onChange={(e) =>
+                        setWanParts((p) => ({ ...p, camera: e.target.value }))
+                      }
+                      placeholder="ex. travelling latéral"
+                    />
+                    <div className="chip-row" role="group" aria-label="Préréglages caméra">
+                      {CAMERA_PRESETS.slice(0, 4).map((c) => (
+                        <button
+                          key={c.label}
+                          type="button"
+                          className={`chip chip-sm${wanParts.camera === c.value ? " active" : ""}`}
+                          onClick={() =>
+                            setWanParts((p) => ({ ...p, camera: c.value }))
+                          }
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <WithHelp help="Compose le prompt à partir des champs sujet, lieu, mouvement et caméra.">
+                  <button type="button" className="btn" onClick={applyWanCoach}>
+                    Remplir le prompt
+                  </button>
+                </WithHelp>
+
+                <div className="field" style={{ marginTop: 12 }}>
+                  <label htmlFor="wanPrompt">Prompt</label>
+                  <textarea
+                    id="wanPrompt"
+                    rows={3}
+                    value={wanPrompt}
+                    onChange={(e) => setWanPrompt(e.target.value)}
+                    placeholder="Texte envoyé au modèle (français OK)"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="wanNeg">À éviter</label>
+                  <textarea
+                    id="wanNeg"
+                    rows={2}
+                    value={wanNegative}
+                    onChange={(e) => setWanNegative(e.target.value)}
+                    placeholder="ex. orque, dauphin, voler, ailes…"
+                  />
+                  <p className="field-hint">
+                    Listez ce que le modèle ne doit pas inventer (autre espèce,
+                    ailes, texte…).
+                  </p>
+                </div>
+              </div>
+
+              <h3 className="wan-panel__h3">Rendu</h3>
+              <p className="field-hint">
+                Rapide = moins d’étapes. Soigné = plus long, souvent plus stable.
+                832×480 est recommandé sur 16 Go VRAM avec A14B.
+              </p>
+              <div className="chip-row" role="group" aria-label="Qualité">
+                {(
+                  [
+                    ["fast", "Rapide"],
+                    ["balanced", "Équilibré"],
+                    ["quality", "Soigné"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`chip${wanQuality === id ? " active" : ""}`}
+                    onClick={() => setWanQuality(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="chip-row" role="group" aria-label="Format">
+                <button
+                  type="button"
+                  className={`chip${wanRes === "480p" ? " active" : ""}`}
+                  onClick={() => setWanRes("480p")}
+                >
+                  832×480
+                </button>
+                <button
+                  type="button"
+                  className={`chip${wanRes === "720p" ? " active" : ""}`}
+                  onClick={() => setWanRes("720p")}
+                  title="Sur 16 Go, A14B peut rester en 832×480"
+                >
+                  1280×720
+                </button>
               </div>
 
               <div className="field">
                 <label htmlFor="wanLength">
-                  Frames ({wanLength} ≈ {(wanLength / 16).toFixed(1)}s @ 16 fps)
+                  Durée · {wanLength} images ≈{" "}
+                  {(wanLength / Math.max(wanFps, 1)).toFixed(1)}&nbsp;s
                 </label>
                 <input
                   id="wanLength"
@@ -965,42 +1284,114 @@ export function VideoAtelier() {
                 />
               </div>
 
-              {wanMode === "i2v" ? (
-                <p className="guide">
-                  Source :{" "}
-                  {selected
-                    ? `plan « ${selected.name} »`
-                    : "aucun — sélectionnez un plan ou importez une image"}
+              <details className="wan-panel__advanced">
+                <summary>Options avancées</summary>
+                <p className="field-hint" style={{ marginBottom: 8 }}>
+                  LoRA Wan : placez des .safetensors dans le dossier loras de
+                  Comfy. Pas de plugins cloud.
+                </p>
+                <div className="prompt-fields">
+                  <div className="field">
+                    <label htmlFor="wanFps">Images / seconde</label>
+                    <input
+                      id="wanFps"
+                      type="number"
+                      min={8}
+                      max={30}
+                      value={wanFps}
+                      onChange={(e) => setWanFps(Number(e.target.value) || 16)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wanSeed">Graine (0 = au hasard)</label>
+                    <input
+                      id="wanSeed"
+                      type="number"
+                      min={0}
+                      value={wanSeed}
+                      onChange={(e) => setWanSeed(Number(e.target.value) || 0)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wanLora">Style LoRA</label>
+                    <select
+                      id="wanLora"
+                      value={wanLora}
+                      onChange={(e) => setWanLora(e.target.value)}
+                    >
+                      <option value="">Aucun</option>
+                      {(wanStatus?.loras ?? []).map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                    {(wanStatus?.loras?.length ?? 0) === 0 ? (
+                      <p className="field-hint">
+                        Aucun LoRA détecté pour l’instant.
+                      </p>
+                    ) : (
+                      <label htmlFor="wanLoraStr">
+                        Intensité {wanLoraStrength.toFixed(2)}
+                        <input
+                          id="wanLoraStr"
+                          type="range"
+                          min={0}
+                          max={1.5}
+                          step={0.05}
+                          value={wanLoraStrength}
+                          onChange={(e) =>
+                            setWanLoraStrength(Number(e.target.value))
+                          }
+                          disabled={!wanLora}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              </details>
+
+              {wanHistory.length ? (
+                <p className="meta">
+                  Derniers clips :{" "}
+                  {wanHistory
+                    .slice(0, 3)
+                    .map((c) => c.name)
+                    .join(" · ")}
                 </p>
               ) : null}
 
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={wanBusy || busy || !wanStatus?.available}
-                onClick={() => void runWanGenerate()}
-              >
-                {wanBusy ? "Génération Wan…" : "Générer clip Wan"}
-              </button>
-              {wanVideoUrl ? (
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ marginTop: 8 }}
-                  onClick={() => {
-                    const a = document.createElement("a");
-                    a.href = wanVideoUrl;
-                    a.download = `wan-${wanMode}.mp4`;
-                    a.click();
-                  }}
-                >
-                  Retélécharger MP4
-                </button>
-              ) : null}
-              <p className="guide" style={{ marginTop: 12 }}>
-                Pack HF : Comfy-Org/Wan_2.2_ComfyUI_Repackaged — A14B high+low fp8
-                (meilleur) ou TI2V 5B (plus léger).
-              </p>
+              <div className="row" style={{ marginTop: 12, gap: 8 }}>
+                <WithHelp help="Lance Wan via Comfy. La barre en bas montre la progression. Un seul job lourd à la fois.">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={
+                      wanBusy ||
+                      busy ||
+                      !wanStatus?.available ||
+                      (wanMode === "i2v" && !i2vImage)
+                    }
+                    onClick={() => void runWanGenerate()}
+                  >
+                    {wanBusy ? "Génération…" : "Générer le clip"}
+                  </button>
+                </WithHelp>
+                {wanVideoUrl ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const a = document.createElement("a");
+                      a.href = wanVideoUrl;
+                      a.download = `clip-ia-${wanMode}.mp4`;
+                      a.click();
+                    }}
+                  >
+                    Télécharger
+                  </button>
+                ) : null}
+              </div>
             </section>
           ) : null}
 
@@ -1036,8 +1427,8 @@ export function VideoAtelier() {
 
                   {selected.kind === "video" ? (
                     <p className="guide" style={{ marginTop: 14 }}>
-                      Plan vidéo Wan — le mouvement est déjà dans le clip (Ken Burns
-                      désactivé).
+                      Plan vidéo IA — le mouvement est déjà dans le clip
+                      (effet photo désactivé).
                     </p>
                   ) : (
                     <>
@@ -1139,8 +1530,7 @@ export function VideoAtelier() {
             <section className="panel-section panel-section--flush">
               <h2>Export MP4 premium</h2>
               <p className="guide">
-                Ken Burns, transitions xfade, titres et piste audio — rendu ffmpeg
-                local, sans cloud.
+                Zoom/travelling, fondus, titres et audio — rendu local, sans cloud.
               </p>
               <div className="field">
                 <label htmlFor="vidSize">Format</label>

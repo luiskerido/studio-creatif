@@ -172,14 +172,21 @@ def upload_image_to_comfy(image: Image.Image, filename: str | None = None) -> st
     return f"{sub}/{uploaded}" if sub else str(uploaded)
 
 
-def _wait_history(prompt_id: str, timeout_s: float = 300.0) -> dict:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        hist = _get_json(f"/history/{prompt_id}", timeout=10.0)
-        if prompt_id in hist:
-            return hist[prompt_id]
-        time.sleep(0.6)
-    raise TimeoutError("ComfyUI : délai dépassé en attendant le rendu")
+def _wait_history(
+    prompt_id: str,
+    timeout_s: float = 300.0,
+    *,
+    client_id: str | None = None,
+    on_progress: Any = None,
+) -> dict:
+    from .comfy_progress import wait_comfy_prompt
+
+    return wait_comfy_prompt(
+        prompt_id,
+        client_id or str(uuid.uuid4()),
+        timeout_s=timeout_s,
+        on_progress=on_progress,
+    )
 
 
 def _fetch_image(filename: str, subfolder: str, folder_type: str) -> Image.Image:
@@ -204,6 +211,7 @@ def generate_via_comfy(
     init_image: Image.Image | None = None,
     mask_image: Image.Image | None = None,
     strength: float = 0.65,
+    on_progress: Any = None,
 ) -> tuple[Image.Image, dict]:
     """Envoie un workflow Comfy (txt2img / img2img / inpaint) et renvoie l’image + meta."""
     if not comfy_reachable():
@@ -265,7 +273,9 @@ def generate_via_comfy(
     if queued.get("node_errors"):
         raise RuntimeError(f"Erreurs de nœuds Comfy : {queued['node_errors']}")
 
-    entry = _wait_history(prompt_id)
+    entry = _wait_history(
+        prompt_id, client_id=client_id, on_progress=on_progress
+    )
     status = entry.get("status") or {}
     if status.get("status_str") == "error" or status.get("completed") is False:
         messages = status.get("messages") or entry.get("messages") or status
@@ -322,6 +332,7 @@ def upscale_via_comfy(
     image: Image.Image,
     *,
     model_name: str | None = None,
+    on_progress: Any = None,
 ) -> tuple[Image.Image, dict]:
     """Upscale IA local via Comfy (RealESRGAN…)."""
     if not comfy_reachable():
@@ -350,7 +361,12 @@ def upscale_via_comfy(
     prompt_id = queued.get("prompt_id")
     if not prompt_id:
         raise RuntimeError(f"Réponse Comfy invalide : {queued}")
-    entry = _wait_history(prompt_id, timeout_s=180.0)
+    entry = _wait_history(
+        prompt_id,
+        timeout_s=180.0,
+        client_id=client_id,
+        on_progress=on_progress,
+    )
     status = entry.get("status") or {}
     if status.get("status_str") == "error" or status.get("completed") is False:
         raise RuntimeError(f"Échec upscale Comfy : {status}")

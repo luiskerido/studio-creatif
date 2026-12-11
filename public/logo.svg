@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Studio Créatif">
+  <title>Studio Créatif</title>
+  <!-- Marque darkroom : S + diaphragme, ambre sur charbon -->
+  <rect width="128" height="128" rx="22" fill="#101218"/>
+  <rect x="6" y="6" width="116" height="116" rx="18" fill="none" stroke="#2c3342" stroke-width="2"/>
+
+  <!-- Iris / diaphragme -->
+  <g transform="translate(64 64)" fill="none" stroke="#e7e1d4" stroke-width="1.5" opacity="0.55">
+    <circle r="34"/>
+    <path d="M0-34 L8-10 L34 0 L8 10 L0 34 L-8 10 L-34 0 L-8-10 Z"/>
+    <path d="M-24-24 L24 24 M24-24 L-24 24" stroke-width="1" opacity="0.7"/>
+  </g>
+
+  <!-- Monogramme S (bande ambre) -->
+  <path
+    fill="#e2a336"
+    d="M78 34c-14-8-34-6-42 6-5 8-3 16 6 21l18 9c7 3 10 7 8 12-3 8-14 10-24 5-5-3-9-7-11-10l-9 8c4 6 11 12 21 15 18 6 40 1 48-16 6-12 2-24-12-31l-18-9c-6-3-8-6-6-10 3-7 12-9 22-5 4 2 8 5 10 7l9-9c-4-5-10-9-20-13z"
+  />
+
+  <!-- Point focale -->
+  <circle cx="64" cy="64" r="5.5" fill="#e7e1d4"/>
+  <circle cx="64" cy="64" r="2.2" fill="#1a1204"/>
+</svg>

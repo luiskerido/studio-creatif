@@ -28,7 +28,7 @@ const ATELIERS: { id: AtelierId; label: string; help: string }[] = [
   {
     id: "three-d",
     label: "3D",
-    help: "Atelier 3D : image → mesh (relief / TripoSR), orbit, export OBJ.",
+    help: "Atelier 3D : photo ou prompt → Hunyuan/relief, export STL/3MF vers Bambu Studio (X2D).",
   },
   {
     id: "animation",
@@ -43,6 +43,8 @@ export default function App() {
   const name = useStudio((s) => s.name);
   const setName = useStudio((s) => s.setName);
   const status = useStudio((s) => s.status);
+  const jobProgress = useStudio((s) => s.jobProgress);
+  const jobPhase = useStudio((s) => s.jobPhase);
   const engineLabel = useStudio((s) => s.engineLabel);
   const cuda = useStudio((s) => s.cuda);
   const probeEngine = useStudio((s) => s.probeEngine);
@@ -83,7 +85,14 @@ export default function App() {
       <KeyboardShortcuts />
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark" aria-hidden />
+          <img
+            className="brand-mark"
+            src="/logo.svg"
+            width={28}
+            height={28}
+            alt=""
+            aria-hidden
+          />
           <div>
             <div className="brand-name">Studio Créatif</div>
             <input
@@ -174,9 +183,23 @@ export default function App() {
       </main>
 
       <footer className="status">
-        <span>
+        <span className="status-main">
           <span className={`dot${engineLabel !== "hors ligne" && engineLabel !== "—" ? " ok" : ""}`} />
           <strong>{status}</strong>
+          {jobProgress != null ? (
+            <span className="job-progress" aria-live="polite">
+              <span className="job-progress-track">
+                <span
+                  className="job-progress-fill"
+                  style={{ width: `${Math.max(2, Math.min(100, jobProgress))}%` }}
+                />
+              </span>
+              <span className="job-progress-label">
+                {jobPhase ? `${jobPhase} · ` : ""}
+                {jobProgress}&nbsp;%
+              </span>
+            </span>
+          ) : null}
         </span>
         <span className="meta">
           Moteur {engineLabel}

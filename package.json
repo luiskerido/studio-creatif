@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "engine": "backend\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8787 --reload",
+    "engine:restart": "powershell -ExecutionPolicy Bypass -File ./scripts/restart-engine.ps1",
     "comfy:check": "backend\\.venv\\Scripts\\python.exe backend\\scripts\\comfy_studio_profile.py",
     "comfy:apply": "backend\\.venv\\Scripts\\python.exe backend\\scripts\\comfy_studio_profile.py --apply",
     "start": "powershell -ExecutionPolicy Bypass -File ./start.ps1",
