@@ -12,6 +12,11 @@ from typing import Any, Literal
 
 JobStatus = Literal["queued", "running", "done", "error"]
 
+# Garde-fous mémoire (jobs locaux, pas de file cloud)
+_JOB_TTL_S = 30 * 60  # 30 min
+_MAX_JOBS = 24
+_MAX_RESULT_BYTES = 120 * 1024 * 1024  # 120 Mo
+
 
 @dataclass
 class StudioJob:
@@ -41,15 +46,36 @@ def _touch(job: StudioJob, **kwargs: Any) -> None:
     job.updated_at = time.time()
 
 
+def _purge_locked() -> None:
+    """À appeler sous _LOCK."""
+    now = time.time()
+    cutoff = now - _JOB_TTL_S
+    dead = [
+        jid
+        for jid, j in _JOBS.items()
+        if j.updated_at < cutoff and j.status in ("done", "error")
+    ]
+    for jid in dead:
+        _JOBS.pop(jid, None)
+    # Cap nombre de jobs terminés (garde les plus récents)
+    finished = sorted(
+        (
+            (j.updated_at, jid)
+            for jid, j in _JOBS.items()
+            if j.status in ("done", "error")
+        ),
+    )
+    overflow = len(_JOBS) - _MAX_JOBS
+    if overflow > 0:
+        for _, jid in finished[:overflow]:
+            _JOBS.pop(jid, None)
+
+
 def create_job(kind: str) -> StudioJob:
     job = StudioJob(id=str(uuid.uuid4()), kind=kind)
     with _LOCK:
         _JOBS[job.id] = job
-        # purge vieux jobs (>2 h)
-        cutoff = time.time() - 7200
-        dead = [jid for jid, j in _JOBS.items() if j.updated_at < cutoff and j.status in ("done", "error")]
-        for jid in dead:
-            _JOBS.pop(jid, None)
+        _purge_locked()
     return job
 
 
@@ -103,6 +129,13 @@ def set_job_result(
     media_type: str,
     meta: dict[str, Any],
 ) -> None:
+    if len(data) > _MAX_RESULT_BYTES:
+        set_job_error(
+            job_id,
+            f"Résultat trop volumineux ({len(data) // (1024 * 1024)} Mo, max "
+            f"{_MAX_RESULT_BYTES // (1024 * 1024)} Mo).",
+        )
+        return
     with _LOCK:
         job = _JOBS.get(job_id)
         if not job:
@@ -118,6 +151,18 @@ def set_job_result(
             result_meta=meta,
             error=None,
         )
+        _purge_locked()
+
+
+def clear_job_result(job_id: str) -> None:
+    """Libère la RAM après téléchargement du résultat."""
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return
+        job.result_bytes = None
+        job.updated_at = time.time()
+        _purge_locked()
 
 
 def set_job_error(job_id: str, error: str) -> None:

@@ -44,6 +44,7 @@ from .vectorize import vectorize_image
 from .video_render import ffmpeg_available, list_video_handoffs, render_slideshow
 from .wan_video import generate_wan_video, wan_status
 from .jobs import (
+    clear_job_result,
     create_job,
     get_job,
     job_public,
@@ -79,11 +80,29 @@ _DEFAULT_CORS = [
     "https://tauri.localhost",
     "http://tauri.localhost",
 ]
-_extra_cors = [
-    o.strip()
-    for o in (os.environ.get("STUDIO_CORS_ORIGINS") or "").split(",")
-    if o.strip()
-]
+def _sanitize_cors_origins(raw: str) -> list[str]:
+    """N’accepte que des origines locales explicites (pas de wildcard)."""
+    out: list[str] = []
+    for o in raw.split(","):
+        origin = o.strip().rstrip("/")
+        if not origin or origin == "*":
+            continue
+        low = origin.lower()
+        if not (
+            low.startswith("http://127.0.0.1")
+            or low.startswith("http://localhost")
+            or low.startswith("https://127.0.0.1")
+            or low.startswith("https://localhost")
+            or low.startswith("tauri://")
+            or low.startswith("https://tauri.")
+            or low.startswith("http://tauri.")
+        ):
+            continue
+        out.append(origin)
+    return out
+
+
+_extra_cors = _sanitize_cors_origins(os.environ.get("STUDIO_CORS_ORIGINS") or "")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_DEFAULT_CORS + _extra_cors,
@@ -301,9 +320,13 @@ def job_result(job_id: str):
     }
     if "video" in job.result_media_type:
         headers["Content-Disposition"] = 'attachment; filename="studio-job.mp4"'
+    payload = job.result_bytes
+    media = job.result_media_type
+    # Libère la RAM dès que le client a récupéré le résultat
+    clear_job_result(job_id)
     return Response(
-        content=job.result_bytes,
-        media_type=job.result_media_type,
+        content=payload,
+        media_type=media,
         headers=headers,
     )
 
@@ -1142,17 +1165,22 @@ def mesh_open_bambu(body: MeshOpenBambuRequest):
     from .photo3d_bridge import open_in_bambu
 
     target = Path(body.path).resolve()
-    root = (PROJECTS_ROOT / "_handoffs" / "3d").resolve()
-    tmp_root = Path(tempfile.gettempdir()).resolve()
+    # Uniquement les exports Studio — pas le TEMP système entier.
+    allowed_roots = (
+        (PROJECTS_ROOT / "_handoffs" / "3d" / "exports").resolve(),
+        (PROJECTS_ROOT / "_handoffs" / "3d").resolve(),
+    )
+    if target.suffix.lower() not in {".stl", ".3mf", ".obj"}:
+        raise HTTPException(400, "Format non supporté (STL, 3MF ou OBJ).")
     ok = False
-    for allowed in (root, tmp_root):
+    for root in allowed_roots:
         try:
-            target.relative_to(allowed)
+            target.relative_to(root)
             ok = True
             break
         except ValueError:
             continue
-    if not ok:
+    if not ok or not target.is_file():
         raise HTTPException(403, "Chemin hors zone d’export 3D autorisée.")
     try:
         exe = open_in_bambu(target)

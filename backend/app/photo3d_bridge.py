@@ -21,6 +21,7 @@ PRINTER_BEDS = {
 }
 
 PHOTO3D_ENGINES = ("hunyuan21", "hunyuan", "relief")
+PHOTO3D_QUALITIES = ("standard", "high")
 
 
 def _default_photo3d_roots() -> list[Path]:
@@ -136,8 +137,10 @@ def run_photo3d_mesh(
             "Photo3D / Hunyuan introuvable. Installez app_photo_to_3d_project "
             "à côté de Studio, ou définissez STUDIO_PHOTO3D_ROOT."
         )
-    if engine not in PHOTO3D_ENGINES and engine not in ("triposr", "trellis"):
+    if engine not in PHOTO3D_ENGINES:
         raise ValueError(f"Moteur non supporté via pont Photo3D : {engine}")
+    if quality not in PHOTO3D_QUALITIES:
+        raise ValueError(f"Qualité invalide : {quality}")
 
     worker = Path(__file__).resolve().parents[1] / "scripts" / "photo3d_worker.py"
     if not worker.is_file():
