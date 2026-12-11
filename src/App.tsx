@@ -85,7 +85,14 @@ export default function App() {
       <KeyboardShortcuts />
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark" aria-hidden />
+          <img
+            className="brand-mark"
+            src="/logo.svg"
+            width={28}
+            height={28}
+            alt=""
+            aria-hidden
+          />
           <div>
             <div className="brand-name">Studio Créatif</div>
             <input

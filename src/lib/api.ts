@@ -654,6 +654,8 @@ export async function fetchMeshStatus(): Promise<MeshStatus> {
   return res.json();
 }
 
+export type BambuFilament = "pla" | "petg" | "abs" | "asa";
+
 export async function generateMesh(params: {
   image_b64?: string | null;
   prompt?: string;
@@ -666,6 +668,7 @@ export async function generateMesh(params: {
   printer?: string;
   add_base?: boolean;
   quality?: "standard" | "high";
+  filament?: BambuFilament;
   onProgress?: ProgressHandler;
 }): Promise<MeshGenerateResult> {
   const payload = {
@@ -680,6 +683,7 @@ export async function generateMesh(params: {
     printer: params.printer ?? "bambu_x2d",
     add_base: params.add_base ?? false,
     quality: params.quality ?? "standard",
+    filament: params.filament ?? "pla",
   };
   try {
     const start = await fetch(`${API}/jobs/mesh/generate`, {
@@ -709,16 +713,47 @@ export async function generateMesh(params: {
   return res.json();
 }
 
-export async function openMeshInBambu(path: string): Promise<void> {
+export async function openMeshInBambu(
+  path: string,
+  filament?: BambuFilament,
+): Promise<{ path?: string; project?: Record<string, unknown> }> {
   const res = await fetch(`${API}/mesh/open-bambu`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
+    body: JSON.stringify({ path, filament: filament ?? null }),
   });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || "Impossible d’ouvrir Bambu Studio");
   }
+  return res.json();
+}
+
+export async function fetchBambuPresets(): Promise<{
+  available: boolean;
+  printer: string;
+  process: string;
+  filaments: { id: string; label: string; preset: string; note: string }[];
+}> {
+  const res = await fetch(`${API}/mesh/bambu-presets`);
+  if (!res.ok) throw new Error("Presets Bambu indisponibles");
+  return res.json();
+}
+
+export async function buildBambuProject(
+  path: string,
+  filament: BambuFilament,
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`${API}/mesh/bambu-project`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path, filament }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Projet Bambu impossible");
+  }
+  return res.json();
 }
 
 export { API as STUDIO_API };

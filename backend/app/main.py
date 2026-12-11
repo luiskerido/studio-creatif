@@ -935,12 +935,19 @@ class MeshGenerateRequest(BaseModel):
     printer: str = "bambu_x2d"
     add_base: bool = False
     quality: Literal["standard", "high"] = "standard"
+    filament: Literal["pla", "petg", "abs", "asa"] = "pla"
     width: int = Field(1024, ge=512, le=1536)
     height: int = Field(1024, ge=512, le=1536)
 
 
 class MeshOpenBambuRequest(BaseModel):
     path: str
+    filament: Literal["pla", "petg", "abs", "asa"] | None = None
+
+
+class MeshBambuProjectRequest(BaseModel):
+    path: str
+    filament: Literal["pla", "petg", "abs", "asa"] = "pla"
 
 
 def _mesh_source_image(body: MeshGenerateRequest):
@@ -968,6 +975,37 @@ def _mesh_source_image(body: MeshGenerateRequest):
         raise HTTPException(400, "Chargez une photo ou passez en mode prompt.")
     raw = _decode_b64_limited(body.image_b64, label="Image mesh")
     return decode_image(raw), {"source": "photo→mesh"}
+
+
+def _attach_bambu_project(
+    files: dict[str, str],
+    *,
+    filament: str,
+    stamp: str,
+    out_dir: Path,
+    on_progress=None,
+) -> dict[str, str]:
+    """Ajoute un .3mf projet Bambu pré-paramétré (X2D + filament + qualité)."""
+    from .bambu_project import write_bambu_project
+
+    src = None
+    for key in ("stl", "obj", "3mf"):
+        p = files.get(key)
+        if p and Path(p).is_file():
+            src = Path(p)
+            break
+    if src is None:
+        return files
+    try:
+        if on_progress:
+            on_progress(96, f"Projet Bambu ({filament.upper()})…")
+        bambu_path = out_dir / f"mesh_{stamp}_{filament}_bambu.3mf"
+        info = write_bambu_project(src, bambu_path, filament=filament)  # type: ignore[arg-type]
+        files = {**files, "bambu_3mf": str(bambu_path), "3mf": str(bambu_path)}
+        files["_bambu_meta"] = json.dumps(info, ensure_ascii=False)
+    except Exception as exc:  # noqa: BLE001
+        files["_bambu_error"] = str(exc)
+    return files
 
 
 def _run_mesh_pipeline(
@@ -999,9 +1037,27 @@ def _run_mesh_pipeline(
         obj_path.write_bytes(obj)
         stl_bytes = obj_bytes_to_ascii_stl(obj)
         stl_path.write_bytes(stl_bytes)
+        files = {"obj": str(obj_path), "stl": str(stl_path)}
+        files = _attach_bambu_project(
+            files,
+            filament=body.filament,
+            stamp=stamp,
+            out_dir=out_dir,
+            on_progress=on_progress,
+        )
+        bambu_meta = {}
+        if "_bambu_meta" in files:
+            try:
+                bambu_meta = json.loads(files.pop("_bambu_meta"))
+            except Exception:
+                files.pop("_bambu_meta", None)
+        err = files.pop("_bambu_error", None)
         meta["saved_path"] = str(obj_path)
         meta["stl_path"] = str(stl_path)
-        meta["files"] = {"obj": str(obj_path), "stl": str(stl_path)}
+        meta["files"] = {k: v for k, v in files.items() if not k.startswith("_")}
+        meta["bambu"] = bambu_meta
+        if err:
+            meta["bambu_error"] = err
         return {
             "meta": meta,
             "preview": preview,
@@ -1040,6 +1096,22 @@ def _run_mesh_pipeline(
             dest.write_bytes(src_p.read_bytes())
             saved[key] = str(dest)
 
+    saved = _attach_bambu_project(
+        saved,
+        filament=body.filament,
+        stamp=stamp,
+        out_dir=out_dir,
+        on_progress=on_progress,
+    )
+    bambu_meta = {}
+    if "_bambu_meta" in saved:
+        try:
+            bambu_meta = json.loads(saved.pop("_bambu_meta"))
+        except Exception:
+            saved.pop("_bambu_meta", None)
+    bambu_err = saved.pop("_bambu_error", None)
+    saved = {k: v for k, v in saved.items() if not k.startswith("_")}
+
     obj_bytes = Path(saved["obj"]).read_bytes() if "obj" in saved else b""
     if obj_bytes:
         preview = obj_to_preview_json(obj_bytes)
@@ -1059,8 +1131,11 @@ def _run_mesh_pipeline(
         "printer": body.printer,
         "size_mm": body.size_mm,
         "files": saved,
+        "bambu": bambu_meta,
         **meta_extra,
     }
+    if bambu_err:
+        meta["bambu_error"] = bambu_err
     stl_b64 = ""
     if "stl" in saved:
         stl_b64 = base64.b64encode(Path(saved["stl"]).read_bytes()).decode("ascii")
@@ -1159,13 +1234,7 @@ def jobs_mesh_generate(body: MeshGenerateRequest):
     return {"job_id": job.id}
 
 
-@app.post("/mesh/open-bambu")
-def mesh_open_bambu(body: MeshOpenBambuRequest):
-    """Ouvre un STL/3MF/OBJ dans Bambu Studio (installé localement)."""
-    from .photo3d_bridge import open_in_bambu
-
-    target = Path(body.path).resolve()
-    # Uniquement les exports Studio — pas le TEMP système entier.
+def _assert_mesh_export_path(target: Path) -> None:
     allowed_roots = (
         (PROJECTS_ROOT / "_handoffs" / "3d" / "exports").resolve(),
         (PROJECTS_ROOT / "_handoffs" / "3d").resolve(),
@@ -1182,8 +1251,69 @@ def mesh_open_bambu(body: MeshOpenBambuRequest):
             continue
     if not ok or not target.is_file():
         raise HTTPException(403, "Chemin hors zone d’export 3D autorisée.")
+
+
+@app.get("/mesh/bambu-presets")
+def mesh_bambu_presets():
+    from .bambu_project import filament_catalog, profiles_available
+
+    return {
+        "available": profiles_available(),
+        "printer": "Bambu Lab X2D 0.4 nozzle",
+        "process": "0.12mm High Quality @BBL X2D",
+        "filaments": filament_catalog(),
+    }
+
+
+@app.post("/mesh/bambu-project")
+def mesh_bambu_project(body: MeshBambuProjectRequest):
+    """Régénère un .3mf projet Bambu (X2D + filament + High Quality) depuis un mesh exporté."""
+    from .bambu_project import write_bambu_project
+
+    target = Path(body.path).resolve()
+    _assert_mesh_export_path(target)
+    out_dir = (PROJECTS_ROOT / "_handoffs" / "3d" / "exports").resolve()
+    out = out_dir / f"{target.stem}_{body.filament}_bambu.3mf"
     try:
-        exe = open_in_bambu(target)
+        info = write_bambu_project(target, out, filament=body.filament)
+    except FileNotFoundError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(500, f"Projet Bambu impossible: {exc}") from exc
+    return info
+
+
+@app.post("/mesh/open-bambu")
+def mesh_open_bambu(body: MeshOpenBambuRequest):
+    """Ouvre un mesh / projet dans Bambu Studio. Si filament fourni, reconstruit le projet qualité."""
+    from .bambu_project import write_bambu_project
+    from .photo3d_bridge import open_in_bambu
+
+    target = Path(body.path).resolve()
+    _assert_mesh_export_path(target)
+
+    open_path = target
+    bambu_info = None
+    if body.filament:
+        out_dir = (PROJECTS_ROOT / "_handoffs" / "3d" / "exports").resolve()
+        out = out_dir / f"{target.stem}_{body.filament}_bambu.3mf"
+        try:
+            bambu_info = write_bambu_project(target, out, filament=body.filament)
+            open_path = out
+        except Exception as exc:
+            raise HTTPException(500, f"Pré-réglage Bambu impossible: {exc}") from exc
+    elif target.suffix.lower() != ".3mf":
+        # Sans filament explicite : génère quand même un projet PLA qualité
+        out_dir = (PROJECTS_ROOT / "_handoffs" / "3d" / "exports").resolve()
+        out = out_dir / f"{target.stem}_pla_bambu.3mf"
+        try:
+            bambu_info = write_bambu_project(target, out, filament="pla")
+            open_path = out
+        except Exception:
+            open_path = target
+
+    try:
+        exe = open_in_bambu(open_path)
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
-    return {"ok": True, "bambu": exe, "path": str(target)}
+    return {"ok": True, "bambu": exe, "path": str(open_path), "project": bambu_info}

@@ -5,7 +5,9 @@ import {
   fetchMeshStatus,
   generateMesh,
   list3dHandoffs,
+  fetchBambuPresets,
   openMeshInBambu,
+  type BambuFilament,
   type MeshEngineId,
   type MeshPreview,
   type MeshStatus,
@@ -25,6 +27,20 @@ const TABS: { id: PanelTab; label: string }[] = [
 type GenMode = "photo" | "prompt";
 
 type LightPreset = "studio" | "doux" | "contraste";
+
+const FILAMENT_OPTIONS: { id: BambuFilament; label: string }[] = [
+  { id: "pla", label: "PLA" },
+  { id: "petg", label: "PETG" },
+  { id: "abs", label: "ABS" },
+  { id: "asa", label: "ASA" },
+];
+
+const FILAMENT_NOTES: Record<BambuFilament, string> = {
+  pla: "Plaque froide / PEI · 0.12 mm High Quality · murs ×3",
+  petg: "PEI texturé · séchage recommandé · High Quality 0.12 mm",
+  abs: "Enceinte fermée X2D · plateau chaud · High Quality 0.12 mm",
+  asa: "Enceinte fermée · UV outdoor · High Quality 0.12 mm",
+};
 
 type ViewerState = {
   scene: THREE.Scene;
@@ -57,6 +73,8 @@ export function ThreeDAtelier() {
   const [sizeMm, setSizeMm] = useState(80);
   const [addBase, setAddBase] = useState(true);
   const [quality, setQuality] = useState<"standard" | "high">("standard");
+  const [filament, setFilament] = useState<BambuFilament>("pla");
+  const [bambuNote, setBambuNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<MeshPreview | null>(null);
   const [objB64, setObjB64] = useState<string | null>(null);
@@ -95,9 +113,16 @@ export function ThreeDAtelier() {
 
   const refresh = useCallback(async () => {
     try {
-      const [h, m] = await Promise.all([list3dHandoffs(), fetchMeshStatus()]);
+      const [h, m, bp] = await Promise.all([
+        list3dHandoffs(),
+        fetchMeshStatus(),
+        fetchBambuPresets().catch(() => null),
+      ]);
       setHandoffs(h.handoffs);
       setMeshStatus(m);
+      if (bp?.available) {
+        setBambuNote((prev) => prev || FILAMENT_NOTES.pla);
+      }
       setEngine((prev) => {
         if (prev === "hunyuan21" && m.hunyuan21) return prev;
         if (prev === "hunyuan" && m.hunyuan) return prev;
@@ -113,6 +138,10 @@ export function ThreeDAtelier() {
       setMeshStatus(null);
     }
   }, []);
+
+  useEffect(() => {
+    setBambuNote(FILAMENT_NOTES[filament]);
+  }, [filament]);
 
   useEffect(() => {
     void refresh();
@@ -358,21 +387,28 @@ export function ThreeDAtelier() {
         printer: "bambu_x2d",
         add_base: addBase,
         quality,
+        filament,
         onProgress: (p) => setJobProgress(p.percent, p.message || p.phase),
       });
       setPreview(r.preview);
       setObjB64(r.obj_b64 || null);
       setExportFiles(r.files || {});
       setNote(String(r.meta?.note || ""));
+      const bambu = r.meta?.bambu as
+        | { note?: string; process?: string; filament_label?: string }
+        | undefined;
+      if (bambu?.note) setBambuNote(bambu.note);
       setPanelTab("export");
       const dims = (r.meta?.report as { dimensions_mm?: number[] } | undefined)
         ?.dimensions_mm;
       setStatus(
         dims
-          ? `Mesh prêt · ${dims.join("×")} mm · export Bambu`
-          : r.meta?.note
-            ? String(r.meta.note)
-            : `Mesh prêt · ${r.preview.triangle_count} triangles`,
+          ? `Mesh prêt · ${dims.join("×")} mm · Bambu ${filament.toUpperCase()}`
+          : bambu?.filament_label
+            ? `Mesh prêt · projet Bambu ${bambu.filament_label}`
+            : r.meta?.note
+              ? String(r.meta.note)
+              : `Mesh prêt · ${r.preview.triangle_count} triangles`,
       );
     } catch (e) {
       setStatus(e instanceof Error ? e.message : "Échec mesh");
@@ -388,19 +424,27 @@ export function ThreeDAtelier() {
     setStatus("OBJ téléchargé");
   };
 
-  const openBambu = async (prefer: "stl" | "3mf" | "obj" = "stl") => {
+  const openBambu = async () => {
+    // Préférer STL/OBJ bruts : le backend reconstruit le .3mf projet avec le filament choisi
     const path =
-      exportFiles[prefer] ||
       exportFiles.stl ||
-      exportFiles["3mf"] ||
-      exportFiles.obj;
+      exportFiles.obj ||
+      exportFiles.bambu_3mf ||
+      exportFiles["3mf"];
     if (!path) {
       setStatus("Aucun fichier imprimable — générez d’abord un mesh");
       return;
     }
     try {
-      await openMeshInBambu(path);
-      setStatus("Ouvert dans Bambu Studio — choisissez le profil X2D");
+      const r = await openMeshInBambu(path, filament);
+      const note =
+        (r.project?.note as string | undefined) ||
+        FILAMENT_NOTES[filament];
+      setBambuNote(note);
+      if (r.path) {
+        setExportFiles((prev) => ({ ...prev, bambu_3mf: r.path!, "3mf": r.path! }));
+      }
+      setStatus(`Ouvert dans Bambu Studio — ${note}`);
     } catch (e) {
       setStatus(e instanceof Error ? e.message : "Bambu Studio inaccessible");
     }
@@ -700,7 +744,7 @@ export function ThreeDAtelier() {
                     />
                     Ajouter un socle plat (impression plus stable)
                   </label>
-                  <div className="chip-row" role="group" aria-label="Qualité">
+                  <div className="chip-row" role="group" aria-label="Qualité mesh">
                     <button
                       type="button"
                       className={`chip${quality === "standard" ? " active" : ""}`}
@@ -718,6 +762,25 @@ export function ThreeDAtelier() {
                   </div>
                 </>
               )}
+
+              <h3 className="wan-panel__h3">Filament Bambu</h3>
+              <div className="chip-row" role="group" aria-label="Filament">
+                {FILAMENT_OPTIONS.map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`chip${filament === id ? " active" : ""}`}
+                    onClick={() => setFilament(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="field-hint">{bambuNote || FILAMENT_NOTES[filament]}</p>
+              <p className="field-hint">
+                Export pré-réglé : X2D 0.4 · 0.12 mm High Quality · supports arbre ·
+                brim auto.
+              </p>
 
               {engine === "relief" ? (
                 <>
@@ -789,46 +852,49 @@ export function ThreeDAtelier() {
           {panelTab === "export" ? (
             <section className="panel-section panel-section--flush">
               <h2>Bambu Lab X2D</h2>
-              {exportFiles.stl || exportFiles["3mf"] || objB64 ? (
+              {exportFiles.stl || exportFiles["3mf"] || exportFiles.bambu_3mf || objB64 ? (
                 <>
                   <p className="guide">{note || "Mesh prêt pour impression."}</p>
-                  <div className="engine-card">
-                    <strong>Bambu Studio détecté</strong>
+                  <h3 className="wan-panel__h3">Filament</h3>
+                  <div className="chip-row" role="group" aria-label="Filament">
+                    {FILAMENT_OPTIONS.map(({ id, label }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`chip${filament === id ? " active" : ""}`}
+                        onClick={() => setFilament(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="engine-card" style={{ marginTop: 10 }}>
+                    <strong>
+                      Projet pré-paramétré · {filament.toUpperCase()}
+                    </strong>
                     <p className="field-hint">
-                      {meshStatus?.bambu_available
-                        ? "Ouvre le STL/3MF dans Bambu Studio, profil imprimante X2D, puis Slice."
-                        : "Installez Bambu Studio pour l’ouverture directe."}
+                      {bambuNote || FILAMENT_NOTES[filament]}
+                    </p>
+                    <p className="field-hint">
+                      Imprimante X2D 0.4 · process 0.12 mm High Quality · murs ×3 ·
+                      top 6 / bottom 4 · infill 20 % · supports arbre · brim auto.
                     </p>
                   </div>
-                  <WithHelp help="Lance Bambu Studio avec le fichier STL (recommandé pour X2D).">
+                  <WithHelp help="Ouvre un projet .3mf Bambu déjà réglé (imprimante, filament, qualité). Changez le filament ci-dessus avant d’ouvrir.">
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={!exportFiles.stl && !exportFiles["3mf"]}
-                      onClick={() => void openBambu("stl")}
+                      disabled={
+                        !exportFiles.stl &&
+                        !exportFiles["3mf"] &&
+                        !exportFiles.bambu_3mf
+                      }
+                      onClick={() => void openBambu()}
                     >
                       Ouvrir dans Bambu Studio
                     </button>
                   </WithHelp>
                   <div className="row" style={{ marginTop: 10, gap: 8 }}>
-                    {exportFiles.stl ? (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => void openBambu("stl")}
-                      >
-                        STL → Bambu
-                      </button>
-                    ) : null}
-                    {exportFiles["3mf"] ? (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => void openBambu("3mf")}
-                      >
-                        3MF → Bambu
-                      </button>
-                    ) : null}
                     {objB64 ? (
                       <button type="button" className="btn" onClick={downloadObj}>
                         Télécharger OBJ
@@ -836,15 +902,15 @@ export function ThreeDAtelier() {
                     ) : null}
                   </div>
                   <p className="field-hint" style={{ marginTop: 12 }}>
-                    Dans Bambu Studio : Importer si besoin → imprimante{" "}
-                    <strong>Bambu Lab X2D</strong> → Slice → Imprimer. Fichiers
-                    aussi dans Documents/StudioCreatif/projects/_handoffs/3d/exports.
+                    Dans Bambu Studio : vérifiez le filament chargé → Slice →
+                    Imprimer. Fichiers dans
+                    Documents/StudioCreatif/projects/_handoffs/3d/exports.
                   </p>
                 </>
               ) : (
                 <p className="guide">
-                  Générez un mesh (photo ou prompt) pour obtenir STL/3MF
-                  imprimables.
+                  Générez un mesh (photo ou prompt) pour obtenir un projet Bambu
+                  pré-réglé (PLA, PETG, ABS ou ASA).
                 </p>
               )}
             </section>
