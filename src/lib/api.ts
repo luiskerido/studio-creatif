@@ -319,7 +319,9 @@ export async function fetchHandoffImage(filePath: string): Promise<string> {
 }
 
 export type VideoClipPayload = {
-  image_b64: string;
+  image_b64?: string;
+  video_b64?: string | null;
+  kind?: "still" | "video";
   duration: number;
   effect?: "none" | "zoom-in" | "zoom-out" | "pan-left" | "pan-right";
   transition?:
@@ -371,6 +373,74 @@ export async function renderVideoClip(params: {
   return { blob: await res.blob(), meta };
 }
 
+export type WanStatus = {
+  comfy: boolean;
+  available: boolean;
+  reason?: string | null;
+  hint?: string;
+  t2v: {
+    available: boolean;
+    unet?: string | null;
+    clip?: string | null;
+    vae?: string | null;
+  };
+  i2v: {
+    available: boolean;
+    unet?: string | null;
+    clip?: string | null;
+    vae?: string | null;
+    clip_vision?: string | null;
+  };
+};
+
+export async function fetchWanStatus(): Promise<WanStatus> {
+  const res = await fetch(`${API}/video/wan/status`);
+  if (!res.ok) throw new Error("Statut Wan indisponible");
+  return res.json();
+}
+
+export async function generateWanVideo(params: {
+  prompt: string;
+  negative_prompt?: string;
+  mode: "t2v" | "i2v";
+  width?: number;
+  height?: number;
+  seed?: number;
+  length?: number;
+  fps?: number;
+  image_b64?: string | null;
+}): Promise<{ blob: Blob; meta: Record<string, unknown> | null }> {
+  const res = await fetch(`${API}/video/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: params.prompt,
+      negative_prompt: params.negative_prompt ?? "",
+      mode: params.mode,
+      width: params.width ?? 832,
+      height: params.height ?? 480,
+      seed: params.seed ?? 0,
+      length: params.length ?? 33,
+      fps: params.fps ?? 16,
+      image_b64: params.image_b64 ?? null,
+    }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Génération Wan impossible");
+  }
+  let meta: Record<string, unknown> | null = null;
+  const header = res.headers.get("X-Studio-Meta");
+  if (header) {
+    try {
+      meta = JSON.parse(atob(header));
+    } catch {
+      meta = null;
+    }
+  }
+  return { blob: await res.blob(), meta };
+}
+
 export async function exportHandoff(params: {
   kind: "video" | "3d";
   dataUrl: string;
@@ -385,6 +455,64 @@ export async function exportHandoff(params: {
   form.append("image", blob, "export.png");
   const res = await fetch(`${API}/export/handoff`, { method: "POST", body: form });
   if (!res.ok) throw new Error("Export handoff impossible");
+  return res.json();
+}
+
+export type MeshStatus = {
+  relief: boolean;
+  triposr: boolean;
+  cuda: boolean;
+  gpu?: string | null;
+  hint?: string;
+};
+
+export type MeshPreview = {
+  positions: number[];
+  colors: number[];
+  indices: number[];
+  vertex_count: number;
+  triangle_count: number;
+};
+
+export async function list3dHandoffs(): Promise<{
+  handoffs: VideoHandoff[];
+  mesh: MeshStatus;
+}> {
+  const res = await fetch(`${API}/handoffs/3d`);
+  if (!res.ok) throw new Error("Handoffs 3D indisponibles");
+  return res.json();
+}
+
+export async function fetchMeshStatus(): Promise<MeshStatus> {
+  const res = await fetch(`${API}/mesh/status`);
+  if (!res.ok) throw new Error("Statut mesh indisponible");
+  return res.json();
+}
+
+export async function generateMesh(params: {
+  image_b64: string;
+  engine: "relief" | "triposr";
+  grid?: number;
+  depth?: number;
+}): Promise<{
+  meta: Record<string, unknown>;
+  preview: MeshPreview;
+  obj_b64: string;
+}> {
+  const res = await fetch(`${API}/mesh/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      image_b64: params.image_b64,
+      engine: params.engine,
+      grid: params.grid ?? 96,
+      depth: params.depth ?? 0.45,
+    }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Génération mesh impossible");
+  }
   return res.json();
 }
 

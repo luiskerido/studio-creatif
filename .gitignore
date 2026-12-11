@@ -49,3 +49,8 @@ src-tauri/target/
 .impeccable/mocks/
 .impeccable/review/
 .impeccable/config.local.json
+.impeccable/last-seed*.txt
+.impeccable/schema.txt
+
+# Agent / IDE scratch
+.gemini/

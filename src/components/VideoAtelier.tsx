@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchHandoffImage,
+  fetchWanStatus,
+  generateWanVideo,
   listVideoHandoffs,
   renderVideoClip,
   type VideoHandoff,
+  type WanStatus,
 } from "../lib/api";
 import { useStudio } from "../state/store";
 import { WithHelp } from "./HelpPin";
@@ -23,6 +26,9 @@ type VidClip = {
   id: string;
   name: string;
   dataUrl: string;
+  /** URL blob du MP4 (Wan) — plan vidéo réel dans le montage */
+  videoUrl?: string;
+  kind: "still" | "video";
   duration: number;
   effect: EffectId;
   transition: TransitionId;
@@ -31,10 +37,11 @@ type VidClip = {
   titlePos: TitlePos;
 };
 
-type PanelTab = "media" | "edit" | "export";
+type PanelTab = "media" | "wan" | "edit" | "export";
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "media", label: "Médias" },
+  { id: "wan", label: "Wan AI" },
   { id: "edit", label: "Plan" },
   { id: "export", label: "Export" },
 ];
@@ -66,7 +73,7 @@ const LOOKS: {
     id: "cinema",
     label: "Cinéma",
     apply: (c, i, n) => ({
-      effect: i % 2 === 0 ? "zoom-in" : "zoom-out",
+      effect: c.kind === "video" ? "none" : i % 2 === 0 ? "zoom-in" : "zoom-out",
       transition: i < n - 1 ? "fade" : "cut",
       transitionDuration: 0.7,
       duration: Math.max(c.duration, 3.2),
@@ -79,14 +86,14 @@ const LOOKS: {
       effect: "none",
       transition: i < n - 1 ? "wipeleft" : "cut",
       transitionDuration: 0.35,
-      duration: Math.min(c.duration, 2.0),
+      duration: c.kind === "video" ? c.duration : Math.min(c.duration, 2.0),
     }),
   },
   {
     id: "soft",
     label: "Doux",
-    apply: (_c, i, n) => ({
-      effect: "pan-right",
+    apply: (c, i, n) => ({
+      effect: c.kind === "video" ? "none" : "pan-right",
       transition: i < n - 1 ? "dissolve" : "cut",
       transitionDuration: 0.9,
     }),
@@ -111,6 +118,7 @@ function defaultClip(dataUrl: string, name: string, duration = 2.8): VidClip {
     id: uid(),
     name,
     dataUrl,
+    kind: "still",
     duration,
     effect: "zoom-in",
     transition: "fade",
@@ -118,6 +126,39 @@ function defaultClip(dataUrl: string, name: string, duration = 2.8): VidClip {
     title: "",
     titlePos: "bottom",
   };
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error("Lecture blob impossible"));
+    r.readAsDataURL(blob);
+  });
+}
+
+async function posterFromVideoUrl(url: string): Promise<string> {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.src = url;
+  await new Promise<void>((resolve, reject) => {
+    video.onloadeddata = () => resolve();
+    video.onerror = () => reject(new Error("Vidéo illisible"));
+  });
+  video.currentTime = 0;
+  await new Promise<void>((resolve) => {
+    video.onseeked = () => resolve();
+    if (video.readyState >= 2) resolve();
+  });
+  const c = document.createElement("canvas");
+  c.width = video.videoWidth || 832;
+  c.height = video.videoHeight || 480;
+  const ctx = c.getContext("2d");
+  if (!ctx) throw new Error("Canvas indisponible");
+  ctx.drawImage(video, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.92);
 }
 
 export function VideoAtelier() {
@@ -137,6 +178,13 @@ export function VideoAtelier() {
   const [audioName, setAudioName] = useState<string | null>(null);
   const [audioVolume, setAudioVolume] = useState(0.28);
   const [globalTitle, setGlobalTitle] = useState("");
+  const [wanStatus, setWanStatus] = useState<WanStatus | null>(null);
+  const [wanMode, setWanMode] = useState<"t2v" | "i2v">("i2v");
+  const [wanPrompt, setWanPrompt] = useState("");
+  const [wanLength, setWanLength] = useState(33);
+  const [wanBusy, setWanBusy] = useState(false);
+  const [wanVideoUrl, setWanVideoUrl] = useState<string | null>(null);
+  const [wanPosterUrl, setWanPosterUrl] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -144,6 +192,7 @@ export function VideoAtelier() {
   const rafRef = useRef<number>(0);
   const lastTs = useRef<number>(0);
   const imagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const videosRef = useRef<Map<string, HTMLVideoElement>>(new Map());
 
   const totalDur = useMemo(
     () => clips.reduce((s, c) => s + c.duration, 0),
@@ -162,9 +211,24 @@ export function VideoAtelier() {
     }
   }, []);
 
+  const refreshWan = useCallback(async () => {
+    try {
+      setWanStatus(await fetchWanStatus());
+    } catch {
+      setWanStatus(null);
+    }
+  }, []);
+
   useEffect(() => {
     void refreshHandoffs();
-  }, [refreshHandoffs]);
+    void refreshWan();
+  }, [refreshHandoffs, refreshWan]);
+
+  useEffect(() => {
+    return () => {
+      if (wanVideoUrl) URL.revokeObjectURL(wanVideoUrl);
+    };
+  }, [wanVideoUrl]);
 
   const ensureImage = useCallback(async (clip: VidClip) => {
     const cached = imagesRef.current.get(clip.id);
@@ -174,6 +238,23 @@ export function VideoAtelier() {
     await img.decode().catch(() => undefined);
     imagesRef.current.set(clip.id, img);
     return img;
+  }, []);
+
+  const ensureVideo = useCallback(async (clip: VidClip) => {
+    if (!clip.videoUrl) return null;
+    const cached = videosRef.current.get(clip.id);
+    if (cached && cached.src === clip.videoUrl) return cached;
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.src = clip.videoUrl;
+    await new Promise<void>((resolve) => {
+      video.onloadeddata = () => resolve();
+      video.onerror = () => resolve();
+    });
+    videosRef.current.set(clip.id, video);
+    return video;
   }, []);
 
   const clipAtTime = useCallback(
@@ -203,39 +284,67 @@ export function VideoAtelier() {
       const hit = clipAtTime(t);
       if (!hit) return;
       const { clip, local, index } = hit;
-      const img = await ensureImage(clip);
       const w = canvas.width;
       const h = canvas.height;
       ctx.fillStyle = "#0b0c10";
       ctx.fillRect(0, 0, w, h);
-      if (!img.width) return;
 
-      const p = Math.min(1, Math.max(0, local / Math.max(0.001, clip.duration)));
-      let scale = Math.min(w / img.width, h / img.height);
-      let ox = 0;
-      let oy = 0;
-      if (clip.effect === "zoom-in") scale *= 1 + 0.12 * p;
-      if (clip.effect === "zoom-out") scale *= 1.12 - 0.12 * p;
-      if (clip.effect === "pan-left") ox = (w * 0.08) * (p - 0.5) * 2;
-      if (clip.effect === "pan-right") ox = (w * 0.08) * (0.5 - p) * 2;
-      const dw = img.width * scale;
-      const dh = img.height * scale;
-      const x = (w - dw) / 2 + ox;
-      const y = (h - dh) / 2 + oy;
-      ctx.drawImage(img, x, y, dw, dh);
+      const drawMedia = async (c: VidClip, tLocal: number, alpha = 1) => {
+        ctx.globalAlpha = alpha;
+        if (c.kind === "video" && c.videoUrl) {
+          const video = await ensureVideo(c);
+          if (video && video.videoWidth) {
+            const seek = Math.min(
+              Math.max(0, tLocal),
+              Math.max(0.01, (video.duration || c.duration) - 0.05),
+            );
+            if (Math.abs(video.currentTime - seek) > 0.08) {
+              video.currentTime = seek;
+              await new Promise<void>((r) => {
+                const done = () => {
+                  video.removeEventListener("seeked", done);
+                  r();
+                };
+                video.addEventListener("seeked", done);
+                setTimeout(r, 80);
+              });
+            }
+            const scale = Math.min(w / video.videoWidth, h / video.videoHeight);
+            const dw = video.videoWidth * scale;
+            const dh = video.videoHeight * scale;
+            ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
+            ctx.globalAlpha = 1;
+            return;
+          }
+        }
+        const img = await ensureImage(c);
+        if (!img.width) {
+          ctx.globalAlpha = 1;
+          return;
+        }
+        const p = Math.min(1, Math.max(0, tLocal / Math.max(0.001, c.duration)));
+        let scale = Math.min(w / img.width, h / img.height);
+        let ox = 0;
+        let oy = 0;
+        if (c.kind === "still") {
+          if (c.effect === "zoom-in") scale *= 1 + 0.12 * p;
+          if (c.effect === "zoom-out") scale *= 1.12 - 0.12 * p;
+          if (c.effect === "pan-left") ox = w * 0.08 * (p - 0.5) * 2;
+          if (c.effect === "pan-right") ox = w * 0.08 * (0.5 - p) * 2;
+        }
+        const dw = img.width * scale;
+        const dh = img.height * scale;
+        ctx.drawImage(img, (w - dw) / 2 + ox, (h - dh) / 2 + oy, dw, dh);
+        ctx.globalAlpha = 1;
+      };
 
-      // Fondu preview vers plan suivant
+      await drawMedia(clip, local);
+
       const next = clips[index + 1];
       const fade = clip.transition !== "cut" ? clip.transitionDuration : 0;
       if (next && fade > 0 && local > clip.duration - fade) {
         const a = (local - (clip.duration - fade)) / fade;
-        const img2 = await ensureImage(next);
-        ctx.globalAlpha = Math.min(1, a);
-        const s2 = Math.min(w / img2.width, h / img2.height);
-        const dw2 = img2.width * s2;
-        const dh2 = img2.height * s2;
-        ctx.drawImage(img2, (w - dw2) / 2, (h - dh2) / 2, dw2, dh2);
-        ctx.globalAlpha = 1;
+        await drawMedia(next, 0, Math.min(1, a));
       }
 
       const title = clip.title.trim();
@@ -257,7 +366,7 @@ export function VideoAtelier() {
         ctx.restore();
       }
     },
-    [clipAtTime, clips, ensureImage],
+    [clipAtTime, clips, ensureImage, ensureVideo],
   );
 
   useEffect(() => {
@@ -337,7 +446,10 @@ export function VideoAtelier() {
 
   const removeSelected = () => {
     if (!selectedId) return;
+    const doomed = clips.find((c) => c.id === selectedId);
+    if (doomed?.videoUrl) URL.revokeObjectURL(doomed.videoUrl);
     imagesRef.current.delete(selectedId);
+    videosRef.current.delete(selectedId);
     setClips((prev) => prev.filter((c) => c.id !== selectedId));
     setSelectedId(null);
     setStatus("Plan retiré");
@@ -345,7 +457,13 @@ export function VideoAtelier() {
 
   const duplicateSelected = () => {
     if (!selected) return;
-    const copy: VidClip = { ...selected, id: uid(), name: `${selected.name} copie` };
+    const copy: VidClip = {
+      ...selected,
+      id: uid(),
+      name: `${selected.name} copie`,
+      // partage l’URL blob (révoquée seulement à la suppression de tous)
+      videoUrl: selected.videoUrl,
+    };
     setClips((prev) => {
       const i = prev.findIndex((c) => c.id === selected.id);
       const next = [...prev];
@@ -367,6 +485,89 @@ export function VideoAtelier() {
     });
   };
 
+  const runWanGenerate = async () => {
+    const modeOk =
+      wanMode === "t2v" ? wanStatus?.t2v.available : wanStatus?.i2v.available;
+    if (!modeOk) {
+      setStatus(wanStatus?.reason || "Wan indisponible — Comfy + modèles requis");
+      return;
+    }
+    if (wanMode === "t2v" && !wanPrompt.trim()) {
+      setStatus("Décrivez la scène et le mouvement (prompt Wan)");
+      return;
+    }
+    if (wanMode === "i2v" && !selected?.dataUrl) {
+      setStatus("Sélectionnez un plan image source pour image→vidéo");
+      return;
+    }
+    setWanBusy(true);
+    setBusy(true);
+    setStatus(
+      wanMode === "i2v"
+        ? "Wan image→vidéo… (quelques minutes sur GPU local)"
+        : "Wan texte→vidéo… (quelques minutes sur GPU local)",
+    );
+    try {
+      const { blob, meta } = await generateWanVideo({
+        prompt: wanPrompt.trim(),
+        mode: wanMode,
+        length: wanLength,
+        width: 832,
+        height: 480,
+        image_b64: wanMode === "i2v" ? selected?.dataUrl : null,
+      });
+      if (wanVideoUrl) URL.revokeObjectURL(wanVideoUrl);
+      const url = URL.createObjectURL(blob);
+      setWanVideoUrl(url);
+      const dur =
+        typeof meta?.duration_s === "number"
+          ? Number(meta.duration_s)
+          : wanLength / 16;
+      let poster =
+        wanMode === "i2v" && selected?.dataUrl
+          ? selected.dataUrl
+          : await posterFromVideoUrl(url).catch(() => "");
+      if (!poster) {
+        // fallback 1×1
+        const c = document.createElement("canvas");
+        c.width = 4;
+        c.height = 4;
+        poster = c.toDataURL();
+      }
+      setWanPosterUrl(poster);
+      const clip: VidClip = {
+        id: uid(),
+        name: wanMode === "i2v" ? `Wan · ${selected?.name ?? "I2V"}` : "Wan · T2V",
+        dataUrl: poster,
+        videoUrl: url,
+        kind: "video",
+        duration: Math.max(1.2, dur),
+        effect: "none",
+        transition: "fade",
+        transitionDuration: 0.5,
+        title: "",
+        titlePos: "bottom",
+      };
+      setClips((prev) => [...prev, clip]);
+      setSelectedId(clip.id);
+      setPanelTab("edit");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `wan-${wanMode}.mp4`;
+      a.click();
+      setStatus(
+        meta?.note
+          ? `${String(meta.note)} — plan vidéo ajouté à la timeline`
+          : `Clip Wan ~${dur.toFixed(1)}s ajouté à la timeline`,
+      );
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : "Échec Wan");
+    } finally {
+      setWanBusy(false);
+      setBusy(false);
+    }
+  };
+
   const exportMp4 = async () => {
     if (!clips.length) {
       setStatus("Ajoutez au moins un plan");
@@ -375,16 +576,37 @@ export function VideoAtelier() {
     setBusy(true);
     setStatus("Rendu MP4 premium (ffmpeg)…");
     try {
+      const payload = await Promise.all(
+        clips.map(async (c) => {
+          if (c.kind === "video" && c.videoUrl) {
+            const vblob = await fetch(c.videoUrl).then((r) => r.blob());
+            const video_b64 = await blobToDataUrl(vblob);
+            return {
+              kind: "video" as const,
+              video_b64,
+              image_b64: c.dataUrl,
+              duration: c.duration,
+              effect: "none" as const,
+              transition: c.transition,
+              transition_duration: c.transitionDuration,
+              title: c.title,
+              title_pos: c.titlePos,
+            };
+          }
+          return {
+            kind: "still" as const,
+            image_b64: c.dataUrl,
+            duration: c.duration,
+            effect: c.effect,
+            transition: c.transition,
+            transition_duration: c.transitionDuration,
+            title: c.title,
+            title_pos: c.titlePos,
+          };
+        }),
+      );
       const { blob, meta } = await renderVideoClip({
-        clips: clips.map((c) => ({
-          image_b64: c.dataUrl,
-          duration: c.duration,
-          effect: c.effect,
-          transition: c.transition,
-          transition_duration: c.transitionDuration,
-          title: c.title,
-          title_pos: c.titlePos,
-        })),
+        clips: payload,
         width,
         height,
         fps,
@@ -479,18 +701,37 @@ export function VideoAtelier() {
           </span>
           <span className="meta chrome-hints">
             {ffmpegOk ? "ffmpeg premium prêt" : "ffmpeg manquant"}
+            {wanStatus?.available
+              ? " · Wan2.1 prêt"
+              : wanStatus
+                ? " · Wan à installer"
+                : ""}
             {audioName ? ` · ${audioName}` : ""}
           </span>
         </div>
         <div className="video-stage">
           <div className="video-stage-frame">
-            <canvas
-              ref={canvasRef}
-              width={width}
-              height={height}
-              className="video-board"
-              aria-label="Aperçu vidéo"
-            />
+            {wanVideoUrl && panelTab === "wan" ? (
+              <video
+                key={wanVideoUrl}
+                className="video-board"
+                src={wanVideoUrl}
+                controls
+                autoPlay
+                loop
+                playsInline
+                poster={wanPosterUrl ?? undefined}
+                aria-label="Aperçu clip Wan"
+              />
+            ) : (
+              <canvas
+                ref={canvasRef}
+                width={width}
+                height={height}
+                className="video-board"
+                aria-label="Aperçu vidéo"
+              />
+            )}
           </div>
         </div>
         <div className="video-timeline" aria-label="Timeline">
@@ -524,13 +765,14 @@ export function VideoAtelier() {
                   setPlayhead(t);
                   setPanelTab("edit");
                 }}
-                title={`${c.name} · ${c.effect} · ${c.transition}`}
+                title={`${c.name} · ${c.kind === "video" ? "Wan" : c.effect} · ${c.transition}`}
               >
                 <span className="video-strip-thumb" style={{ backgroundImage: `url(${c.dataUrl})` }} />
                 <span className="video-strip-meta">
                   <strong>{c.name}</strong>
                   <span className="meta">
-                    {c.duration.toFixed(1)}s · {c.effect}
+                    {c.duration.toFixed(1)}s ·{" "}
+                    {c.kind === "video" ? "vidéo IA" : c.effect}
                   </span>
                 </span>
               </button>
@@ -636,6 +878,128 @@ export function VideoAtelier() {
             </section>
           ) : null}
 
+          {panelTab === "wan" ? (
+            <section className="panel-section panel-section--flush">
+              <h2>Wan AI (local)</h2>
+              <p className="guide">
+                Wan2.1 via Comfy — texte→vidéo (1.3B) ou image→vidéo (480p). Aucun cloud.
+              </p>
+              <button type="button" className="btn" onClick={() => void refreshWan()}>
+                Actualiser modèles
+              </button>
+              {wanStatus ? (
+                <p className="meta" style={{ marginTop: 10 }}>
+                  {wanStatus.t2v.available
+                    ? `T2V · ${wanStatus.t2v.unet}`
+                    : "T2V · modèles manquants"}
+                  <br />
+                  {wanStatus.i2v.available
+                    ? `I2V · ${wanStatus.i2v.unet}`
+                    : "I2V · modèles manquants"}
+                  {wanStatus.reason ? (
+                    <>
+                      <br />
+                      {wanStatus.reason}
+                    </>
+                  ) : null}
+                </p>
+              ) : (
+                <p className="guide" style={{ marginTop: 10 }}>
+                  Moteur hors ligne — lancez `npm run engine` + Comfy Desktop.
+                </p>
+              )}
+
+              <div className="chip-row" style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className={`chip${wanMode === "i2v" ? " active" : ""}`}
+                  onClick={() => setWanMode("i2v")}
+                  disabled={!wanStatus?.i2v.available && !!wanStatus}
+                >
+                  Image → vidéo
+                </button>
+                <button
+                  type="button"
+                  className={`chip${wanMode === "t2v" ? " active" : ""}`}
+                  onClick={() => setWanMode("t2v")}
+                  disabled={!wanStatus?.t2v.available && !!wanStatus}
+                >
+                  Texte → vidéo
+                </button>
+              </div>
+
+              <div className="field" style={{ marginTop: 12 }}>
+                <label htmlFor="wanPrompt">
+                  {wanMode === "i2v"
+                    ? "Mouvement (prompt)"
+                    : "Scène + mouvement"}
+                </label>
+                <textarea
+                  id="wanPrompt"
+                  rows={4}
+                  value={wanPrompt}
+                  onChange={(e) => setWanPrompt(e.target.value)}
+                  placeholder={
+                    wanMode === "i2v"
+                      ? "ex. lent travelling avant, vent dans les cheveux, lumière douce"
+                      : "ex. un renard court dans la neige, travelling latéral, jour"
+                  }
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="wanLength">
+                  Frames ({wanLength} ≈ {(wanLength / 16).toFixed(1)}s @ 16 fps)
+                </label>
+                <input
+                  id="wanLength"
+                  type="range"
+                  min={17}
+                  max={81}
+                  step={4}
+                  value={wanLength}
+                  onChange={(e) => setWanLength(Number(e.target.value))}
+                />
+              </div>
+
+              {wanMode === "i2v" ? (
+                <p className="guide">
+                  Source :{" "}
+                  {selected
+                    ? `plan « ${selected.name} »`
+                    : "aucun — sélectionnez un plan ou importez une image"}
+                </p>
+              ) : null}
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={wanBusy || busy || !wanStatus?.available}
+                onClick={() => void runWanGenerate()}
+              >
+                {wanBusy ? "Génération Wan…" : "Générer clip Wan"}
+              </button>
+              {wanVideoUrl ? (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ marginTop: 8 }}
+                  onClick={() => {
+                    const a = document.createElement("a");
+                    a.href = wanVideoUrl;
+                    a.download = `wan-${wanMode}.mp4`;
+                    a.click();
+                  }}
+                >
+                  Retélécharger MP4
+                </button>
+              ) : null}
+              <p className="guide" style={{ marginTop: 12 }}>
+                Modèles HF : Comfy-Org/Wan_2.1 — T2V 1.3B (~8 Go), I2V 14B fp8 sur 16 Go.
+              </p>
+            </section>
+          ) : null}
+
           {panelTab === "edit" ? (
             <section className="panel-section panel-section--flush">
               <h2>Édition du plan</h2>
@@ -666,19 +1030,28 @@ export function VideoAtelier() {
                     <span className="mono-val">{selected.duration.toFixed(1)}s</span>
                   </div>
 
-                  <h2 style={{ marginTop: 14 }}>Mouvement</h2>
-                  <div className="chip-row">
-                    {EFFECTS.map((e) => (
-                      <button
-                        key={e.id}
-                        type="button"
-                        className={`chip${selected.effect === e.id ? " active" : ""}`}
-                        onClick={() => patchSelected({ effect: e.id })}
-                      >
-                        {e.label}
-                      </button>
-                    ))}
-                  </div>
+                  {selected.kind === "video" ? (
+                    <p className="guide" style={{ marginTop: 14 }}>
+                      Plan vidéo Wan — le mouvement est déjà dans le clip (Ken Burns
+                      désactivé).
+                    </p>
+                  ) : (
+                    <>
+                      <h2 style={{ marginTop: 14 }}>Mouvement</h2>
+                      <div className="chip-row">
+                        {EFFECTS.map((e) => (
+                          <button
+                            key={e.id}
+                            type="button"
+                            className={`chip${selected.effect === e.id ? " active" : ""}`}
+                            onClick={() => patchSelected({ effect: e.id })}
+                          >
+                            {e.label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
 
                   <h2 style={{ marginTop: 14 }}>Transition → suivant</h2>
                   <div className="chip-row">

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Iterator, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
 
 # Charge .env à la racine du projet (STUDIO_DIFFUSERS_MODEL, etc.)
 _ROOT = Path(__file__).resolve().parents[2]
@@ -37,19 +41,112 @@ from .engine import (
 from .model_catalog import list_models
 from .vectorize import vectorize_image
 from .video_render import ffmpeg_available, list_video_handoffs, render_slideshow
+from .wan_video import generate_wan_video, wan_status
+from .mesh_gen import (
+    generate_mesh,
+    list_3d_handoffs,
+    mesh_status,
+    obj_to_preview_json,
+)
 
-app = FastAPI(title="Studio Créatif Engine", version="0.1.0")
+# Docs OpenAPI désactivées par défaut (activer avec STUDIO_DOCS=1)
+_DOCS = (os.environ.get("STUDIO_DOCS") or "").strip() == "1"
 
+app = FastAPI(
+    title="Studio Créatif Engine",
+    version="0.1.0",
+    docs_url="/docs" if _DOCS else None,
+    redoc_url="/redoc" if _DOCS else None,
+    openapi_url="/openapi.json" if _DOCS else None,
+)
+
+_DEFAULT_CORS = [
+    "http://127.0.0.1:1420",
+    "http://localhost:1420",
+    "tauri://localhost",
+    "https://tauri.localhost",
+    "http://tauri.localhost",
+]
+_extra_cors = [
+    o.strip()
+    for o in (os.environ.get("STUDIO_CORS_ORIGINS") or "").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_DEFAULT_CORS + _extra_cors,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
+# Limite corps HTTP (100 Mo) — jobs vidéo/mesh locaux
+_MAX_BODY = int(os.environ.get("STUDIO_MAX_BODY_BYTES") or (100 * 1024 * 1024))
+_MAX_UPLOAD = int(os.environ.get("STUDIO_MAX_UPLOAD_BYTES") or (40 * 1024 * 1024))
+_MAX_B64 = int(os.environ.get("STUDIO_MAX_B64_BYTES") or (80 * 1024 * 1024))
+
+
+class _BodyLimitMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        cl = request.headers.get("content-length")
+        if cl is not None:
+            try:
+                if int(cl) > _MAX_BODY:
+                    return Response("Corps de requête trop volumineux.", status_code=413)
+            except ValueError:
+                pass
+        return await call_next(request)
+
+
+app.add_middleware(_BodyLimitMiddleware)
+
+_HEAVY_LOCK = threading.Lock()
+
+
+@contextmanager
+def _heavy_job(label: str) -> Iterator[None]:
+    """Un seul job GPU/ffmpeg lourd à la fois."""
+    if not _HEAVY_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            429,
+            f"Un job local est déjà en cours — attendez la fin ({label}).",
+        )
+    try:
+        yield
+    finally:
+        _HEAVY_LOCK.release()
+
+
 PROJECTS_ROOT = Path.home() / "Documents" / "StudioCreatif" / "projects"
 PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
+_PROJECTS_ROOT_RESOLVED = PROJECTS_ROOT.resolve()
+
+
+def _safe_stem(name: str) -> str:
+    safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in (name or "")).strip()
+    if not safe or ".." in name or "/" in name or "\\" in name:
+        raise HTTPException(400, "Identifiant de projet invalide.")
+    return safe
+
+
+def _project_json_path(project_id: str) -> Path:
+    safe = _safe_stem(project_id)
+    path = (_PROJECTS_ROOT_RESOLVED / f"{safe}.json").resolve()
+    try:
+        path.relative_to(_PROJECTS_ROOT_RESOLVED)
+    except ValueError as exc:
+        raise HTTPException(403, "Chemin projet hors dossier autorisé.") from exc
+    return path
+
+
+def _decode_b64_limited(data_b64: str, *, label: str) -> bytes:
+    try:
+        raw = base64.b64decode((data_b64 or "").split(",")[-1])
+    except Exception as exc:
+        raise HTTPException(400, f"{label} : base64 invalide.") from exc
+    if len(raw) > _MAX_B64:
+        raise HTTPException(413, f"{label} trop volumineux (max {_MAX_B64 // (1024 * 1024)} Mo).")
+    return raw
 
 
 class Health(BaseModel):
@@ -145,18 +242,21 @@ async def generate(
         raise HTTPException(400, "Un masque est requis pour l'inpainting.")
 
     try:
-        img, meta = generate_studio_image(
-            prompt.strip(),
-            width=width,
-            height=height,
-            seed=None if seed < 0 else seed,
-            mode=mode,
-            init_image=init,
-            mask_image=mask,
-            strength=strength,
-            negative_prompt=negative_prompt,
-            model_id=model_id,
-        )
+        with _heavy_job("génération"):
+            img, meta = generate_studio_image(
+                prompt.strip(),
+                width=width,
+                height=height,
+                seed=None if seed < 0 else seed,
+                mode=mode,
+                init_image=init,
+                mask_image=mask,
+                strength=strength,
+                negative_prompt=negative_prompt,
+                model_id=model_id,
+            )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(503, str(exc)) from exc
     png = image_to_png_bytes(img)
@@ -244,10 +344,13 @@ class UpscaleRequest(BaseModel):
 @app.post("/upscale")
 def upscale(body: UpscaleRequest):
     """Upscale 2× : Comfy RealESRGAN si ouvert, sinon Lanczos."""
-    raw = base64.b64decode(body.image_b64.split(",")[-1])
+    raw = _decode_b64_limited(body.image_b64, label="Image")
     img = decode_image(raw)
     try:
-        out, meta = upscale_studio_image(img, prefer_ai=body.prefer_ai)
+        with _heavy_job("upscale"):
+            out, meta = upscale_studio_image(img, prefer_ai=body.prefer_ai)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(503, str(exc)) from exc
     return Response(
@@ -322,17 +425,14 @@ def list_projects():
 
 @app.post("/projects")
 def save_project(body: ProjectPayload):
-    safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in body.name).strip()
-    if not safe:
-        raise HTTPException(400, "Nom de projet invalide.")
-    path = PROJECTS_ROOT / f"{safe}.json"
+    path = _project_json_path(body.name)
     path.write_text(json.dumps(body.data, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True, "path": str(path)}
 
 
 @app.get("/projects/{project_id}")
 def load_project(project_id: str):
-    path = PROJECTS_ROOT / f"{project_id}.json"
+    path = _project_json_path(project_id)
     if not path.exists():
         raise HTTPException(404, "Projet introuvable.")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -347,11 +447,13 @@ async def export_handoff(
 ):
     out_dir = PROJECTS_ROOT / "_handoffs" / kind
     out_dir.mkdir(parents=True, exist_ok=True)
-    safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in project_name).strip()
+    safe = _safe_stem(project_name)
     stem = f"{safe}-{kind}"
     img_path = out_dir / f"{stem}.png"
     meta_path = out_dir / f"{stem}.json"
-    data = await image.read()
+    data = await image.read(_MAX_UPLOAD + 1)
+    if len(data) > _MAX_UPLOAD:
+        raise HTTPException(413, f"Image trop lourde (max {_MAX_UPLOAD // (1024 * 1024)} Mo).")
     img_path.write_bytes(data)
     meta = {
         "kind": kind,
@@ -373,6 +475,14 @@ def handoffs_video():
     return {
         "handoffs": list_video_handoffs(PROJECTS_ROOT),
         "ffmpeg": ffmpeg_available(),
+    }
+
+
+@app.get("/handoffs/3d")
+def handoffs_3d():
+    return {
+        "handoffs": list_3d_handoffs(PROJECTS_ROOT),
+        "mesh": mesh_status(),
     }
 
 
@@ -400,7 +510,9 @@ def handoff_file(path: str):
 
 
 class VideoClipIn(BaseModel):
-    image_b64: str
+    image_b64: str = ""
+    video_b64: str | None = None
+    kind: Literal["still", "video"] = "still"
     duration: float = Field(2.5, ge=0.5, le=30)
     effect: Literal["none", "zoom-in", "zoom-out", "pan-left", "pan-right"] = "none"
     transition: Literal[
@@ -425,46 +537,58 @@ def video_render(body: VideoRenderRequest):
     """Monte des stills en MP4 premium local (ffmpeg + effets)."""
     if not body.clips:
         raise HTTPException(400, "Ajoutez au moins un plan.")
+    if len(body.clips) > 40:
+        raise HTTPException(400, "Trop de plans (max 40).")
     if not ffmpeg_available():
         raise HTTPException(503, "ffmpeg introuvable — installez-le pour exporter.")
-    import base64 as b64
     import tempfile
     from pathlib import Path as P
 
-    with tempfile.TemporaryDirectory(prefix="studio-vid-up-") as tmp:
-        frames = []
-        root = P(tmp)
-        for i, clip in enumerate(body.clips):
-            raw = b64.b64decode(clip.image_b64.split(",")[-1])
-            path = root / f"in_{i:03d}.png"
-            path.write_bytes(raw)
-            frames.append(
-                {
-                    "path": path,
-                    "duration": clip.duration,
-                    "effect": clip.effect,
-                    "transition": clip.transition,
-                    "transition_duration": clip.transition_duration,
-                    "title": clip.title[:80],
-                    "title_pos": clip.title_pos,
-                }
-            )
-        audio_path = None
-        if body.audio_b64:
-            audio_raw = b64.b64decode(body.audio_b64.split(",")[-1])
-            audio_path = root / "bed.audio"
-            audio_path.write_bytes(audio_raw)
-        try:
-            data, meta = render_slideshow(
-                frames,
-                width=body.width,
-                height=body.height,
-                fps=body.fps,
-                audio_path=audio_path,
-                audio_volume=body.audio_volume,
-            )
-        except Exception as exc:
-            raise HTTPException(500, f"Rendu vidéo impossible: {exc}") from exc
+    with _heavy_job("rendu vidéo"):
+        with tempfile.TemporaryDirectory(prefix="studio-vid-up-") as tmp:
+            frames = []
+            root = P(tmp)
+            for i, clip in enumerate(body.clips):
+                kind = clip.kind
+                if clip.video_b64:
+                    kind = "video"
+                    raw = _decode_b64_limited(clip.video_b64, label=f"Vidéo plan {i + 1}")
+                    path = root / f"in_{i:03d}.mp4"
+                    path.write_bytes(raw)
+                elif clip.image_b64:
+                    raw = _decode_b64_limited(clip.image_b64, label=f"Image plan {i + 1}")
+                    path = root / f"in_{i:03d}.png"
+                    path.write_bytes(raw)
+                else:
+                    raise HTTPException(400, f"Plan {i + 1} sans image ni vidéo.")
+                frames.append(
+                    {
+                        "path": path,
+                        "kind": kind,
+                        "duration": clip.duration,
+                        "effect": clip.effect if kind == "still" else "none",
+                        "transition": clip.transition,
+                        "transition_duration": clip.transition_duration,
+                        "title": clip.title[:80],
+                        "title_pos": clip.title_pos,
+                    }
+                )
+            audio_path = None
+            if body.audio_b64:
+                audio_raw = _decode_b64_limited(body.audio_b64, label="Audio")
+                audio_path = root / "bed.audio"
+                audio_path.write_bytes(audio_raw)
+            try:
+                data, meta = render_slideshow(
+                    frames,
+                    width=body.width,
+                    height=body.height,
+                    fps=body.fps,
+                    audio_path=audio_path,
+                    audio_volume=body.audio_volume,
+                )
+            except Exception as exc:
+                raise HTTPException(500, f"Rendu vidéo impossible: {exc}") from exc
     return Response(
         content=data,
         media_type="video/mp4",
@@ -473,3 +597,136 @@ def video_render(body: VideoRenderRequest):
             "Content-Disposition": 'attachment; filename="studio-clip.mp4"',
         },
     )
+
+
+class WanGenerateRequest(BaseModel):
+    prompt: str = ""
+    negative_prompt: str = ""
+    mode: Literal["t2v", "i2v"] = "t2v"
+    width: int = Field(832, ge=256, le=1280)
+    height: int = Field(480, ge=256, le=720)
+    seed: int = Field(0, ge=0)
+    length: int = Field(33, ge=5, le=81)
+    fps: int = Field(16, ge=8, le=30)
+    image_b64: str | None = None
+
+
+@app.get("/video/wan/status")
+def video_wan_status():
+    """Disponibilité Wan2.1 (Comfy + fichiers modèles)."""
+    return wan_status()
+
+
+@app.post("/video/generate")
+def video_generate(body: WanGenerateRequest):
+    """Génère un clip Wan2.1 local via Comfy (texte→vidéo ou image→vidéo)."""
+    init = None
+    if body.mode == "i2v":
+        if not body.image_b64:
+            raise HTTPException(400, "Image source requise pour image→vidéo (Wan I2V).")
+        try:
+            raw = _decode_b64_limited(body.image_b64, label="Image Wan")
+            init = decode_image(raw)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(400, f"Image source illisible: {exc}") from exc
+    try:
+        with _heavy_job("Wan vidéo"):
+            data, meta = generate_wan_video(
+                body.prompt,
+                mode=body.mode,
+                negative_prompt=body.negative_prompt,
+                width=body.width,
+                height=body.height,
+                seed=body.seed,
+                length=body.length,
+                fps=body.fps,
+                init_image=init,
+            )
+    except HTTPException:
+        raise
+    except FileNotFoundError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(500, f"Génération Wan impossible: {exc}") from exc
+
+    # Archive locale dans les handoffs vidéo
+    out_dir = PROJECTS_ROOT / "_handoffs" / "video"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = str(meta.get("comfy_prompt_id") or "wan")[:12]
+    saved = out_dir / f"wan_{body.mode}_{stamp}.mp4"
+    try:
+        saved.write_bytes(data)
+        meta["saved_path"] = str(saved)
+    except OSError:
+        pass
+
+    return Response(
+        content=data,
+        media_type="video/mp4",
+        headers={
+            "X-Studio-Meta": base64.b64encode(json.dumps(meta).encode()).decode(),
+            "Content-Disposition": f'attachment; filename="wan-{body.mode}.mp4"',
+        },
+    )
+
+
+class MeshGenerateRequest(BaseModel):
+    image_b64: str
+    engine: Literal["relief", "triposr"] = "relief"
+    grid: int = Field(96, ge=24, le=160)
+    depth: float = Field(0.45, ge=0.05, le=1.2)
+
+
+@app.get("/mesh/status")
+def mesh_engine_status():
+    return mesh_status()
+
+
+@app.post("/mesh/generate")
+def mesh_generate(body: MeshGenerateRequest):
+    """Image → OBJ local (relief ou TripoSR)."""
+    try:
+        raw = _decode_b64_limited(body.image_b64, label="Image mesh")
+        image = decode_image(raw)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"Image illisible: {exc}") from exc
+    try:
+        with _heavy_job("mesh 3D"):
+            obj, meta = generate_mesh(
+                image,
+                engine=body.engine,
+                grid=body.grid,
+                depth=body.depth,
+            )
+    except HTTPException:
+        raise
+    except FileNotFoundError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(500, f"Mesh impossible: {exc}") from exc
+
+    preview = obj_to_preview_json(obj)
+    out_dir = PROJECTS_ROOT / "_handoffs" / "3d"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = body.engine
+    saved = out_dir / f"mesh_{stamp}_{len(obj)}.obj"
+    try:
+        saved.write_bytes(obj)
+        meta["saved_path"] = str(saved)
+    except OSError:
+        pass
+
+    payload = {
+        "meta": meta,
+        "preview": preview,
+        "obj_b64": base64.b64encode(obj).decode("ascii"),
+    }
+    return payload

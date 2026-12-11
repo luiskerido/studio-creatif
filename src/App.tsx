@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { ImageAtelier } from "./components/ImageAtelier";
 import { PlaceholderAtelier } from "./components/PlaceholderAtelier";
 import { VectorAtelier } from "./components/VectorAtelier";
@@ -8,6 +8,10 @@ import { KeyboardShortcuts } from "./components/KeyboardShortcuts";
 import type { AtelierId } from "./lib/types";
 import { listProjects } from "./lib/api";
 import { useStudio } from "./state/store";
+
+const ThreeDAtelier = lazy(() =>
+  import("./components/ThreeDAtelier").then((m) => ({ default: m.ThreeDAtelier })),
+);
 
 const ATELIERS: { id: AtelierId; label: string; help: string }[] = [
   { id: "image", label: "Image", help: "Atelier image : générer et retoucher des images." },
@@ -19,12 +23,12 @@ const ATELIERS: { id: AtelierId; label: string; help: string }[] = [
   {
     id: "video",
     label: "Vidéo",
-    help: "Atelier vidéo : timeline stills, handoffs, export MP4 local.",
+    help: "Atelier vidéo : timeline stills / Wan, export MP4 local.",
   },
   {
     id: "three-d",
     label: "3D",
-    help: "Atelier 3D — prévu plus tard. Utilisez « Prêt 3D » depuis Image.",
+    help: "Atelier 3D : image → mesh (relief / TripoSR), orbit, export OBJ.",
   },
   {
     id: "animation",
@@ -154,6 +158,16 @@ export default function App() {
           <VectorAtelier />
         ) : atelier === "video" ? (
           <VideoAtelier />
+        ) : atelier === "three-d" ? (
+          <Suspense
+            fallback={
+              <div className="placeholder-atelier">
+                <p className="meta">Chargement atelier 3D…</p>
+              </div>
+            }
+          >
+            <ThreeDAtelier />
+          </Suspense>
         ) : (
           <PlaceholderAtelier id={atelier} />
         )}

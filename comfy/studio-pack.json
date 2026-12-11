@@ -103,11 +103,77 @@
         }
       ],
       "source": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy"
+    },
+    {
+      "id": "comfy-wan2.1-t2v",
+      "label": "Wan2.1 Text→Vidéo 1.3B",
+      "priority": 10,
+      "workflow": "wan2_1_t2v_1_3b.json",
+      "kind": "video",
+      "files": [
+        {
+          "subdir": "diffusion_models",
+          "match": "wan2.1_t2v_1.3B_fp16.safetensors",
+          "alt": ["wan2.1_t2v_1.3B_bf16.safetensors"],
+          "required": true,
+          "hf": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/tree/main/split_files/diffusion_models"
+        },
+        {
+          "subdir": "text_encoders",
+          "match": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "alt": ["umt5_xxl_fp16.safetensors"],
+          "required": true
+        },
+        {
+          "subdir": "vae",
+          "match": "wan_2.1_vae.safetensors",
+          "required": true
+        }
+      ],
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "note": "~8 Go VRAM — recommandé sur carte 16 Go"
+    },
+    {
+      "id": "comfy-wan2.1-i2v",
+      "label": "Wan2.1 Image→Vidéo 480p",
+      "priority": 11,
+      "workflow": "wan2_1_i2v_480p.json",
+      "kind": "video",
+      "files": [
+        {
+          "subdir": "diffusion_models",
+          "match": "wan2.1_i2v_480p_14B_fp8_e4m3fn.safetensors",
+          "alt": [
+            "wan2.1_i2v_480p_14B_fp8_scaled.safetensors",
+            "wan2.1_i2v_480p_14B_fp16.safetensors"
+          ],
+          "required": true,
+          "hf": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/tree/main/split_files/diffusion_models"
+        },
+        {
+          "subdir": "text_encoders",
+          "match": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "required": true
+        },
+        {
+          "subdir": "vae",
+          "match": "wan_2.1_vae.safetensors",
+          "required": true
+        },
+        {
+          "subdir": "clip_vision",
+          "match": "clip_vision_h.safetensors",
+          "required": true
+        }
+      ],
+      "source": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "note": "14B — préférer fp8 sur 16 Go VRAM"
     }
   ],
   "do_not": [
     "Ne pas brancher IdeogramV4 / API cloud comme moteur par défaut",
     "Ne pas exiger de clé SaaS pour générer depuis Studio",
-    "Préférer int8_convrot à bf16 sur 16 Go VRAM"
+    "Préférer int8_convrot à bf16 sur 16 Go VRAM",
+    "Préférer Wan I2V en fp8 sur 16 Go (pas fp16 14B si VRAM limite)"
   ]
 }

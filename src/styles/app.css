@@ -1042,3 +1042,58 @@
   border-top: 1px solid var(--line);
   margin: 14px 0;
 }
+
+/* Atelier 3D */
+.three-canvas-zone {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.three-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px 16px;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(ellipse 70% 55% at 50% 40%, #161922 0%, transparent 70%),
+    var(--bg-canvas);
+  overflow: hidden;
+}
+
+.three-stage-frame {
+  width: min(100%, 960px);
+  height: min(100%, 560px);
+  aspect-ratio: 16 / 10;
+  max-height: 100%;
+  background: #0b0c10;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+}
+
+.three-stage-frame:active {
+  cursor: grabbing;
+}
+
+.three-stage-frame canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.three-source-peek {
+  position: absolute;
+  right: 28px;
+  bottom: 28px;
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(11, 12, 16, 0.85);
+  pointer-events: none;
+}

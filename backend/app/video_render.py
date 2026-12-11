@@ -43,6 +43,7 @@ def render_slideshow(
     """
     frames: [{
       path, duration,
+      kind?: still|video,   # video = fichier mp4/webm déjà animé (ex. Wan)
       effect?: none|zoom-in|zoom-out|pan-left|pan-right,
       transition?: cut|fade|dissolve|wipeleft|slideright,
       transition_duration?: float,
@@ -70,6 +71,11 @@ def render_slideshow(
         for i, fr in enumerate(frames):
             src = Path(fr["path"])
             dur = max(0.5, min(30.0, float(fr.get("duration", 2.5))))
+            kind = str(fr.get("kind") or "still").lower()
+            if kind != "video":
+                suffix = src.suffix.lower()
+                if suffix in {".mp4", ".webm", ".mov", ".mkv"}:
+                    kind = "video"
             effect = str(fr.get("effect") or "none")
             title = str(fr.get("title") or "").strip()
             title_pos = str(fr.get("title_pos") or "bottom")
@@ -77,46 +83,59 @@ def render_slideshow(
             trans_dur = float(fr.get("transition_duration", 0.45))
             trans_dur = max(0.0, min(1.5, trans_dur))
 
-            img = Image.open(src).convert("RGB")
-            if effect == "none":
-                prepared = _fit_letterbox(img, width, height)
-            else:
-                prepared = _fit_cover(img, int(width * 1.25), int(height * 1.25))
-            if title:
-                prepared = _burn_title(
-                    prepared, title, title_pos, prepared.size[0], prepared.size[1]
-                )
-            png = root / f"frame_{i:03d}.png"
-            prepared.save(png, "PNG")
-
             part = root / f"part_{i:03d}.mp4"
-            vf = _clip_vf(effect, width, height, dur, fps)
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-loop",
-                "1",
-                "-t",
-                f"{dur:.3f}",
-                "-i",
-                str(png),
-                "-vf",
-                vf,
-                "-an",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-                "-movflags",
-                "+faststart",
-                str(part),
-            ]
-            _run(cmd)
+            if kind == "video":
+                _render_video_part(
+                    src,
+                    part,
+                    width=width,
+                    height=height,
+                    duration=dur,
+                    fps=fps,
+                    title=title,
+                    title_pos=title_pos,
+                    font=font,
+                )
+            else:
+                img = Image.open(src).convert("RGB")
+                if effect == "none":
+                    prepared = _fit_letterbox(img, width, height)
+                else:
+                    prepared = _fit_cover(img, int(width * 1.25), int(height * 1.25))
+                if title:
+                    prepared = _burn_title(
+                        prepared, title, title_pos, prepared.size[0], prepared.size[1]
+                    )
+                png = root / f"frame_{i:03d}.png"
+                prepared.save(png, "PNG")
+
+                vf = _clip_vf(effect, width, height, dur, fps)
+                cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-loop",
+                    "1",
+                    "-t",
+                    f"{dur:.3f}",
+                    "-i",
+                    str(png),
+                    "-vf",
+                    vf,
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                    str(part),
+                ]
+                _run(cmd)
             parts.append(part)
             durations.append(dur)
             if i < len(frames) - 1:
@@ -156,6 +175,79 @@ def render_slideshow(
             "font": str(font) if font else None,
         }
         return data, meta
+
+
+def _render_video_part(
+    src: Path,
+    out: Path,
+    *,
+    width: int,
+    height: int,
+    duration: float,
+    fps: int,
+    title: str,
+    title_pos: str,
+    font: Path | None,
+) -> None:
+    """Normalise un clip vidéo (Wan…) en part timeline : scale+pad, trim, titre optionnel."""
+    # Letterbox vers la résolution du montage
+    vf = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x0b0c10,"
+        f"fps={fps},format=yuv420p"
+    )
+    if title.strip() and font and font.is_file():
+        # Échapper métacaractères drawtext / shell-adjacent
+        safe = (
+            title.replace("\\", "\\\\")
+            .replace(":", "\\:")
+            .replace("'", "")
+            .replace('"', "")
+            .replace("%", "%%")
+            .replace("\n", " ")
+            .replace("\r", " ")
+            .replace(";", "")
+            .replace("|", "")
+        )[:80]
+        size = max(28, width // 28)
+        if title_pos == "top":
+            y_expr = "h*0.08"
+        elif title_pos == "center":
+            y_expr = "(h-text_h)/2"
+        else:
+            y_expr = "h-text_h-h*0.08"
+        fontfile = str(font).replace("\\", "/").replace(":", "\\:")
+        vf += (
+            f",drawtext=fontfile='{fontfile}':text='{safe}':"
+            f"fontsize={size}:fontcolor=0xf2eee6:"
+            f"borderw=2:bordercolor=0x000000@0.7:"
+            f"x=(w-text_w)/2:y={y_expr}"
+        )
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src),
+        "-t",
+        f"{duration:.3f}",
+        "-vf",
+        vf,
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(out),
+    ]
+    _run(cmd)
 
 
 def _clip_vf(effect: str, w: int, h: int, dur: float, fps: int) -> str:

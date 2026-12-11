@@ -2,14 +2,9 @@ import type { AtelierId } from "../lib/types";
 import { useStudio } from "../state/store";
 
 const COPY: Record<
-  Exclude<AtelierId, "image" | "vector" | "video">,
+  Exclude<AtelierId, "image" | "vector" | "video" | "three-d">,
   { title: string; body: string; phase: string }
 > = {
-  "three-d": {
-    title: "Atelier 3D",
-    body: "Image → objet à tourner et exporter. Utilisez « Prêt 3D » pour préparer un sujet isolé.",
-    phase: "Phase 5 — roadmap",
-  },
   animation: {
     title: "Atelier animation",
     body: "Timeline courte et motion sur calques. Après vecteur / vidéo.",
@@ -20,7 +15,7 @@ const COPY: Record<
 export function PlaceholderAtelier({
   id,
 }: {
-  id: Exclude<AtelierId, "image" | "vector" | "video">;
+  id: Exclude<AtelierId, "image" | "vector" | "video" | "three-d">;
 }) {
   const setAtelier = useStudio((s) => s.setAtelier);
   const info = COPY[id];

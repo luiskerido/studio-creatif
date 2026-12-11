@@ -28,12 +28,13 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 - [x] Import handoffs `_handoffs/video` + images + bed audio
 - [x] Looks (cinéma, punchy, doux, clean) + titres
 - [x] Export MP4 premium local (ffmpeg : zoom/pan, xfade, titre, audio)
-- [ ] Image → clip IA open source local (quand VRAM le permet)
+- [x] Image / texte → clip IA local **Wan2.1** via Comfy (T2V 1.3B + I2V 480p)
 
 ### 5.3 Atelier 3D
-- Image isolée → mesh léger (TripoSR / équivalent open source)
-- Orbit + export glTF/OBJ
-- Consomme les handoffs `_handoffs/3d`
+- [x] Image isolée → mesh relief local (toujours dispo) + TripoSR optionnel
+- [x] Orbit three.js + export OBJ
+- [x] Consomme les handoffs `_handoffs/3d`
+- [ ] Bake texture / glTF si TripoSR installé
 
 ### 5.4 Atelier animation
 - Timeline courte sur calques / motion basique
