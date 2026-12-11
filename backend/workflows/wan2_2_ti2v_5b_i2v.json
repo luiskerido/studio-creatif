@@ -1,0 +1,103 @@
+{
+  "3": {
+    "class_type": "KSampler",
+    "inputs": {
+      "cfg": 5,
+      "denoise": 1,
+      "latent_image": ["55", 0],
+      "model": ["48", 0],
+      "negative": ["7", 0],
+      "positive": ["6", 0],
+      "sampler_name": "uni_pc",
+      "scheduler": "simple",
+      "seed": "{{SEED}}",
+      "steps": 20
+    }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["38", 0],
+      "text": "{{PROMPT}}"
+    }
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["38", 0],
+      "text": "{{NEGATIVE}}"
+    }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["3", 0],
+      "vae": ["39", 0]
+    }
+  },
+  "37": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "{{UNET}}",
+      "weight_dtype": "default"
+    }
+  },
+  "38": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "{{CLIP}}",
+      "device": "default",
+      "type": "wan"
+    }
+  },
+  "39": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "{{VAE}}"
+    }
+  },
+  "48": {
+    "class_type": "ModelSamplingSD3",
+    "inputs": {
+      "model": ["37", 0],
+      "shift": 8
+    }
+  },
+  "52": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "{{INIT_IMAGE}}"
+    }
+  },
+  "55": {
+    "class_type": "Wan22ImageToVideoLatent",
+    "inputs": {
+      "batch_size": 1,
+      "height": "{{HEIGHT}}",
+      "length": "{{LENGTH}}",
+      "start_image": ["52", 0],
+      "vae": ["39", 0],
+      "width": "{{WIDTH}}"
+    }
+  },
+  "57": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "bit_depth": "auto",
+      "chroma_subsampling": "auto",
+      "codec": "none",
+      "color_space": "sRGB",
+      "fps": "{{FPS}}",
+      "images": ["8", 0]
+    }
+  },
+  "58": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "filename_prefix": "studio/wan22_i2v",
+      "format": "auto",
+      "format.codec": "auto",
+      "video": ["57", 0]
+    }
+  }
+}

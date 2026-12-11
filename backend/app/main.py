@@ -606,20 +606,20 @@ class WanGenerateRequest(BaseModel):
     width: int = Field(832, ge=256, le=1280)
     height: int = Field(480, ge=256, le=720)
     seed: int = Field(0, ge=0)
-    length: int = Field(33, ge=5, le=81)
+    length: int = Field(49, ge=5, le=121)
     fps: int = Field(16, ge=8, le=30)
     image_b64: str | None = None
 
 
 @app.get("/video/wan/status")
 def video_wan_status():
-    """Disponibilité Wan2.1 (Comfy + fichiers modèles)."""
+    """Disponibilité Wan2.2 / repli 2.1 (Comfy + fichiers modèles)."""
     return wan_status()
 
 
 @app.post("/video/generate")
 def video_generate(body: WanGenerateRequest):
-    """Génère un clip Wan2.1 local via Comfy (texte→vidéo ou image→vidéo)."""
+    """Génère un clip Wan local via Comfy (2.2 A14B prioritaire)."""
     init = None
     if body.mode == "i2v":
         if not body.image_b64:

@@ -376,20 +376,18 @@ export async function renderVideoClip(params: {
 export type WanStatus = {
   comfy: boolean;
   available: boolean;
+  engine?: string | null;
   reason?: string | null;
   hint?: string;
   t2v: {
     available: boolean;
     unet?: string | null;
-    clip?: string | null;
-    vae?: string | null;
+    variant?: string;
   };
   i2v: {
     available: boolean;
     unet?: string | null;
-    clip?: string | null;
-    vae?: string | null;
-    clip_vision?: string | null;
+    variant?: string;
   };
 };
 
