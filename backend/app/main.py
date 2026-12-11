@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -42,6 +43,17 @@ from .model_catalog import list_models
 from .vectorize import vectorize_image
 from .video_render import ffmpeg_available, list_video_handoffs, render_slideshow
 from .wan_video import generate_wan_video, wan_status
+from .jobs import (
+    create_job,
+    get_job,
+    job_public,
+    meta_header,
+    set_job_error,
+    set_job_result,
+    start_worker,
+    try_acquire_heavy,
+    update_progress,
+)
 from .mesh_gen import (
     generate_mesh,
     list_3d_handoffs,
@@ -267,6 +279,99 @@ async def generate(
     )
 
 
+@app.get("/jobs/{job_id}")
+def job_status(job_id: str):
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job inconnu ou expiré.")
+    return job_public(job)
+
+
+@app.get("/jobs/{job_id}/result")
+def job_result(job_id: str):
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job inconnu ou expiré.")
+    if job.status == "error":
+        raise HTTPException(500, job.error or "Échec du job.")
+    if job.status != "done" or not job.result_bytes:
+        raise HTTPException(409, "Job pas encore terminé.")
+    headers = {
+        "X-Studio-Meta": meta_header(job.result_meta),
+    }
+    if "video" in job.result_media_type:
+        headers["Content-Disposition"] = 'attachment; filename="studio-job.mp4"'
+    return Response(
+        content=job.result_bytes,
+        media_type=job.result_media_type,
+        headers=headers,
+    )
+
+
+@app.post("/jobs/generate")
+async def jobs_generate(
+    prompt: str = Form(...),
+    negative_prompt: str = Form(""),
+    width: int = Form(1024),
+    height: int = Form(1024),
+    seed: int = Form(-1),
+    mode: Literal["txt2img", "img2img", "inpaint"] = Form("txt2img"),
+    strength: float = Form(0.65),
+    model_id: str = Form("auto"),
+    init_image: UploadFile | None = File(None),
+    mask_image: UploadFile | None = File(None),
+):
+    if not prompt.strip():
+        raise HTTPException(400, "Le prompt est vide.")
+    init = decode_image(await init_image.read()) if init_image is not None else None
+    mask = decode_image(await mask_image.read()) if mask_image is not None else None
+    if mode in ("img2img", "inpaint") and init is None:
+        raise HTTPException(400, "Une image source est requise pour ce mode.")
+    if mode == "inpaint" and mask is None:
+        raise HTTPException(400, "Un masque est requis pour l'inpainting.")
+    if not try_acquire_heavy():
+        raise HTTPException(429, "Un job local est déjà en cours — attendez la fin.")
+
+    job = create_job("generate")
+    update_progress(job.id, status="running", percent=1, phase="démarrage", message="Génération…")
+
+    def work() -> None:
+        try:
+            def prog(p: dict) -> None:
+                update_progress(
+                    job.id,
+                    percent=int(p.get("percent") or 0),
+                    phase=str(p.get("phase") or ""),
+                    message=str(p.get("message") or ""),
+                )
+
+            img, meta = generate_studio_image(
+                prompt.strip(),
+                width=width,
+                height=height,
+                seed=None if seed < 0 else seed,
+                mode=mode,
+                init_image=init,
+                mask_image=mask,
+                strength=strength,
+                negative_prompt=negative_prompt,
+                model_id=model_id,
+                on_progress=prog,
+            )
+            set_job_result(
+                job.id,
+                image_to_png_bytes(img),
+                media_type="image/png",
+                meta=meta,
+            )
+        except Exception as exc:  # noqa: BLE001
+            set_job_error(job.id, str(exc))
+            raise
+
+    start_worker(job.id, work)
+    return {"job_id": job.id}
+
+
 class AdjustRequest(BaseModel):
     image_b64: str
     shadow: float = Field(0, ge=-1, le=1)
@@ -361,6 +466,59 @@ def upscale(body: UpscaleRequest):
             "X-Studio-Meta": base64.b64encode(json.dumps(meta).encode()).decode(),
         },
     )
+
+
+@app.post("/jobs/upscale")
+def jobs_upscale(body: UpscaleRequest):
+    from .jobs import release_heavy
+
+    if not try_acquire_heavy():
+        raise HTTPException(429, "Un job local est déjà en cours — attendez la fin.")
+    try:
+        raw = _decode_b64_limited(body.image_b64, label="Image")
+        img = decode_image(raw)
+    except HTTPException:
+        release_heavy()
+        raise
+    except Exception as exc:
+        release_heavy()
+        raise HTTPException(400, f"Image illisible: {exc}") from exc
+
+    job = create_job("upscale")
+    update_progress(job.id, status="running", percent=1, phase="upscale", message="Upscale…")
+
+    def work() -> None:
+        try:
+
+            def prog(p: dict) -> None:
+                update_progress(
+                    job.id,
+                    percent=int(p.get("percent") or 0),
+                    phase=str(p.get("phase") or "upscale"),
+                    message=str(p.get("message") or ""),
+                )
+
+            try:
+                from .comfy_bridge import comfy_reachable, upscale_via_comfy
+
+                if body.prefer_ai and comfy_reachable():
+                    out, meta = upscale_via_comfy(img, on_progress=prog)
+                else:
+                    out, meta = upscale_studio_image(img, prefer_ai=body.prefer_ai)
+            except Exception:
+                out, meta = upscale_studio_image(img, prefer_ai=False)
+            set_job_result(
+                job.id,
+                image_to_png_bytes(out),
+                media_type="image/png",
+                meta=meta,
+            )
+        except Exception as exc:  # noqa: BLE001
+            set_job_error(job.id, str(exc))
+            raise
+
+    start_worker(job.id, work)
+    return {"job_id": job.id}
 
 
 class RestoreRequest(BaseModel):
@@ -609,6 +767,54 @@ class WanGenerateRequest(BaseModel):
     length: int = Field(49, ge=5, le=121)
     fps: int = Field(16, ge=8, le=30)
     image_b64: str | None = None
+    engine_prefer: str | None = None
+    quality: Literal["fast", "balanced", "quality"] = "balanced"
+    lora_name: str = ""
+    lora_strength: float = Field(0.8, ge=0.0, le=1.5)
+
+
+def _wan_init_from_body(body: WanGenerateRequest):
+    if body.mode != "i2v":
+        return None
+    if not body.image_b64:
+        raise HTTPException(400, "Image source requise pour image→vidéo (Wan I2V).")
+    try:
+        raw = _decode_b64_limited(body.image_b64, label="Image Wan")
+        return decode_image(raw)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"Image source illisible: {exc}") from exc
+
+
+def _run_wan_generate(body: WanGenerateRequest, *, on_progress=None):
+    init = _wan_init_from_body(body)
+    data, meta = generate_wan_video(
+        body.prompt,
+        mode=body.mode,
+        negative_prompt=body.negative_prompt,
+        width=body.width,
+        height=body.height,
+        seed=body.seed,
+        length=body.length,
+        fps=body.fps,
+        init_image=init,
+        engine_prefer=body.engine_prefer,
+        quality=body.quality,
+        lora_name=body.lora_name or "",
+        lora_strength=body.lora_strength,
+        on_progress=on_progress,
+    )
+    out_dir = PROJECTS_ROOT / "_handoffs" / "video"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = str(meta.get("comfy_prompt_id") or "wan")[:12]
+    saved = out_dir / f"wan_{body.mode}_{stamp}.mp4"
+    try:
+        saved.write_bytes(data)
+        meta["saved_path"] = str(saved)
+    except OSError:
+        pass
+    return data, meta
 
 
 @app.get("/video/wan/status")
@@ -617,33 +823,31 @@ def video_wan_status():
     return wan_status()
 
 
+@app.get("/video/wan/history")
+def video_wan_history():
+    """Clips Wan déjà générés dans les handoffs locaux."""
+    root = PROJECTS_ROOT / "_handoffs" / "video"
+    if not root.is_dir():
+        return {"clips": []}
+    clips = []
+    for p in sorted(root.glob("wan_*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True):
+        clips.append(
+            {
+                "name": p.name,
+                "path": str(p),
+                "size": p.stat().st_size,
+                "mtime": p.stat().st_mtime,
+            }
+        )
+    return {"clips": clips[:40]}
+
+
 @app.post("/video/generate")
 def video_generate(body: WanGenerateRequest):
-    """Génère un clip Wan local via Comfy (2.2 A14B prioritaire)."""
-    init = None
-    if body.mode == "i2v":
-        if not body.image_b64:
-            raise HTTPException(400, "Image source requise pour image→vidéo (Wan I2V).")
-        try:
-            raw = _decode_b64_limited(body.image_b64, label="Image Wan")
-            init = decode_image(raw)
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(400, f"Image source illisible: {exc}") from exc
+    """Génère un clip Wan local via Comfy (2.2 A14B prioritaire). Sync."""
     try:
         with _heavy_job("Wan vidéo"):
-            data, meta = generate_wan_video(
-                body.prompt,
-                mode=body.mode,
-                negative_prompt=body.negative_prompt,
-                width=body.width,
-                height=body.height,
-                seed=body.seed,
-                length=body.length,
-                fps=body.fps,
-                init_image=init,
-            )
+            data, meta = _run_wan_generate(body)
     except HTTPException:
         raise
     except FileNotFoundError as exc:
@@ -655,32 +859,203 @@ def video_generate(body: WanGenerateRequest):
     except Exception as exc:
         raise HTTPException(500, f"Génération Wan impossible: {exc}") from exc
 
-    # Archive locale dans les handoffs vidéo
-    out_dir = PROJECTS_ROOT / "_handoffs" / "video"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = str(meta.get("comfy_prompt_id") or "wan")[:12]
-    saved = out_dir / f"wan_{body.mode}_{stamp}.mp4"
-    try:
-        saved.write_bytes(data)
-        meta["saved_path"] = str(saved)
-    except OSError:
-        pass
-
     return Response(
         content=data,
         media_type="video/mp4",
         headers={
-            "X-Studio-Meta": base64.b64encode(json.dumps(meta).encode()).decode(),
+            "X-Studio-Meta": meta_header(meta),
             "Content-Disposition": f'attachment; filename="wan-{body.mode}.mp4"',
         },
     )
 
 
+@app.post("/jobs/video/generate")
+def jobs_video_generate(body: WanGenerateRequest):
+    if not try_acquire_heavy():
+        raise HTTPException(429, "Un job local est déjà en cours — attendez la fin.")
+    _wan_init_from_body(body)
+    job = create_job("wan")
+    update_progress(job.id, status="running", percent=1, phase="démarrage", message="Wan…")
+
+    def work() -> None:
+        try:
+
+            def prog(p: dict) -> None:
+                update_progress(
+                    job.id,
+                    percent=int(p.get("percent") or 0),
+                    phase=str(p.get("phase") or ""),
+                    message=str(p.get("message") or ""),
+                )
+
+            data, meta = _run_wan_generate(body, on_progress=prog)
+            set_job_result(job.id, data, media_type="video/mp4", meta=meta)
+        except Exception as exc:  # noqa: BLE001
+            set_job_error(job.id, str(exc))
+            raise
+
+    start_worker(job.id, work)
+    return {"job_id": job.id}
+
+
 class MeshGenerateRequest(BaseModel):
-    image_b64: str
-    engine: Literal["relief", "triposr"] = "relief"
+    """Photo et/ou prompt → mesh. Prompt = image Comfy puis volume (Hunyuan)."""
+
+    image_b64: str | None = None
+    prompt: str = ""
+    negative_prompt: str = ""
+    mode: Literal["photo", "prompt"] = "photo"
+    engine: Literal["relief", "triposr", "hunyuan21", "hunyuan"] = "hunyuan21"
     grid: int = Field(96, ge=24, le=160)
     depth: float = Field(0.45, ge=0.05, le=1.2)
+    size_mm: float = Field(80.0, ge=10.0, le=300.0)
+    printer: str = "bambu_x2d"
+    add_base: bool = False
+    quality: Literal["standard", "high"] = "standard"
+    width: int = Field(1024, ge=512, le=1536)
+    height: int = Field(1024, ge=512, le=1536)
+
+
+class MeshOpenBambuRequest(BaseModel):
+    path: str
+
+
+def _mesh_source_image(body: MeshGenerateRequest):
+    """Retourne (PIL.Image, meta_extra) depuis photo et/ou prompt."""
+    meta_extra: dict = {}
+    if body.mode == "prompt" or (body.prompt.strip() and not body.image_b64):
+        prompt = body.prompt.strip()
+        if not prompt:
+            raise HTTPException(400, "Décrivez l’objet (prompt) pour générer en 3D.")
+        img, gen_meta = generate_studio_image(
+            prompt,
+            width=body.width,
+            height=body.height,
+            seed=None,
+            mode="txt2img",
+            negative_prompt=body.negative_prompt
+            or "texte, filigrane, flou, bas relief plat, 2d drawing",
+            model_id="auto",
+        )
+        meta_extra["prompt_image"] = gen_meta
+        meta_extra["source"] = "prompt→image→mesh"
+        return img, meta_extra
+
+    if not body.image_b64:
+        raise HTTPException(400, "Chargez une photo ou passez en mode prompt.")
+    raw = _decode_b64_limited(body.image_b64, label="Image mesh")
+    return decode_image(raw), {"source": "photo→mesh"}
+
+
+def _run_mesh_pipeline(
+    body: MeshGenerateRequest,
+    *,
+    on_progress=None,
+) -> dict:
+    from .photo3d_bridge import obj_bytes_to_ascii_stl, run_photo3d_mesh
+
+    image, meta_extra = _mesh_source_image(body)
+    out_dir = PROJECTS_ROOT / "_handoffs" / "3d" / "exports"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Moteurs Studio natifs
+    if body.engine in ("relief", "triposr"):
+        if on_progress:
+            on_progress(20, "Relief…" if body.engine == "relief" else "TripoSR…")
+        obj, meta = generate_mesh(
+            image,
+            engine=body.engine,  # type: ignore[arg-type]
+            grid=body.grid,
+            depth=body.depth,
+        )
+        meta.update(meta_extra)
+        preview = obj_to_preview_json(obj)
+        stamp = f"{body.engine}_{len(obj)}"
+        obj_path = out_dir / f"mesh_{stamp}.obj"
+        stl_path = out_dir / f"mesh_{stamp}.stl"
+        obj_path.write_bytes(obj)
+        stl_bytes = obj_bytes_to_ascii_stl(obj)
+        stl_path.write_bytes(stl_bytes)
+        meta["saved_path"] = str(obj_path)
+        meta["stl_path"] = str(stl_path)
+        meta["files"] = {"obj": str(obj_path), "stl": str(stl_path)}
+        return {
+            "meta": meta,
+            "preview": preview,
+            "obj_b64": base64.b64encode(obj).decode("ascii"),
+            "stl_b64": base64.b64encode(stl_bytes).decode("ascii"),
+            "files": meta["files"],
+        }
+
+    # Hunyuan via Photo3D
+    if on_progress:
+        on_progress(8, "Préparation image pour Hunyuan…")
+    with tempfile.TemporaryDirectory(prefix="studio-mesh-in-") as tmp:
+        src = Path(tmp) / "source.png"
+        src.write_bytes(image_to_png_bytes(image))
+        result = run_photo3d_mesh(
+            src,
+            engine=body.engine,
+            size_mm=body.size_mm,
+            printer=body.printer,
+            add_base=body.add_base,
+            quality=body.quality,
+            on_progress=on_progress,
+        )
+
+    files = result.get("files") or {}
+    obj_path = Path(files.get("obj") or "")
+    stl_path = Path(files.get("stl") or "")
+    mf_path = Path(files.get("3mf") or "")
+
+    # Copie durable sous les handoffs Studio
+    saved: dict[str, str] = {}
+    stamp = f"{body.engine}_{int(body.size_mm)}"
+    for key, src_p in (("obj", obj_path), ("stl", stl_path), ("3mf", mf_path)):
+        if src_p.is_file():
+            dest = out_dir / f"mesh_{stamp}.{key}"
+            dest.write_bytes(src_p.read_bytes())
+            saved[key] = str(dest)
+
+    obj_bytes = Path(saved["obj"]).read_bytes() if "obj" in saved else b""
+    if obj_bytes:
+        preview = obj_to_preview_json(obj_bytes)
+    else:
+        preview = {
+            "positions": [],
+            "colors": [],
+            "indices": [],
+            "vertex_count": 0,
+            "triangle_count": 0,
+        }
+
+    meta = {
+        "engine": body.engine,
+        "note": result.get("note"),
+        "report": result.get("report"),
+        "printer": body.printer,
+        "size_mm": body.size_mm,
+        "files": saved,
+        **meta_extra,
+    }
+    stl_b64 = ""
+    if "stl" in saved:
+        stl_b64 = base64.b64encode(Path(saved["stl"]).read_bytes()).decode("ascii")
+    mf_b64 = ""
+    if "3mf" in saved:
+        # 3MF peut être gros — on expose le chemin ; b64 seulement si < 12 Mo
+        raw_mf = Path(saved["3mf"]).read_bytes()
+        if len(raw_mf) < 12 * 1024 * 1024:
+            mf_b64 = base64.b64encode(raw_mf).decode("ascii")
+
+    return {
+        "meta": meta,
+        "preview": preview,
+        "obj_b64": base64.b64encode(obj_bytes).decode("ascii") if obj_bytes else "",
+        "stl_b64": stl_b64,
+        "threemf_b64": mf_b64,
+        "files": saved,
+    }
 
 
 @app.get("/mesh/status")
@@ -690,22 +1065,10 @@ def mesh_engine_status():
 
 @app.post("/mesh/generate")
 def mesh_generate(body: MeshGenerateRequest):
-    """Image → OBJ local (relief ou TripoSR)."""
-    try:
-        raw = _decode_b64_limited(body.image_b64, label="Image mesh")
-        image = decode_image(raw)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, f"Image illisible: {exc}") from exc
+    """Photo ou prompt → mesh local (relief / Hunyuan) + STL pour Bambu."""
     try:
         with _heavy_job("mesh 3D"):
-            obj, meta = generate_mesh(
-                image,
-                engine=body.engine,
-                grid=body.grid,
-                depth=body.depth,
-            )
+            return _run_mesh_pipeline(body)
     except HTTPException:
         raise
     except FileNotFoundError as exc:
@@ -713,20 +1076,86 @@ def mesh_generate(body: MeshGenerateRequest):
     except Exception as exc:
         raise HTTPException(500, f"Mesh impossible: {exc}") from exc
 
-    preview = obj_to_preview_json(obj)
-    out_dir = PROJECTS_ROOT / "_handoffs" / "3d"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = body.engine
-    saved = out_dir / f"mesh_{stamp}_{len(obj)}.obj"
-    try:
-        saved.write_bytes(obj)
-        meta["saved_path"] = str(saved)
-    except OSError:
-        pass
 
-    payload = {
-        "meta": meta,
-        "preview": preview,
-        "obj_b64": base64.b64encode(obj).decode("ascii"),
-    }
-    return payload
+@app.post("/jobs/mesh/generate")
+def jobs_mesh_generate(body: MeshGenerateRequest):
+    from .jobs import release_heavy
+
+    if not try_acquire_heavy():
+        raise HTTPException(429, "Un job local est déjà en cours — attendez la fin.")
+
+    # Validation rapide source
+    try:
+        if body.mode == "photo" and not body.image_b64 and not body.prompt.strip():
+            release_heavy()
+            raise HTTPException(400, "Photo ou prompt requis.")
+        if body.mode == "prompt" and not body.prompt.strip():
+            release_heavy()
+            raise HTTPException(400, "Prompt vide.")
+        if body.image_b64:
+            _decode_b64_limited(body.image_b64, label="Image mesh")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        release_heavy()
+        raise HTTPException(400, str(exc)) from exc
+
+    job = create_job("mesh")
+    label = {
+        "hunyuan21": "Hunyuan3D-2.1",
+        "hunyuan": "Hunyuan3D-2",
+        "triposr": "TripoSR",
+        "relief": "Relief",
+    }.get(body.engine, body.engine)
+    update_progress(
+        job.id,
+        status="running",
+        percent=2,
+        phase="mesh",
+        message=f"{label}…",
+    )
+
+    def work() -> None:
+        try:
+            def prog(pct: int, msg: str) -> None:
+                update_progress(job.id, percent=pct, phase="mesh", message=msg)
+
+            payload_dict = _run_mesh_pipeline(body, on_progress=prog)
+            payload = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
+            set_job_result(
+                job.id,
+                payload,
+                media_type="application/json",
+                meta=payload_dict.get("meta") or {},
+            )
+        except Exception as exc:  # noqa: BLE001
+            set_job_error(job.id, str(exc))
+            raise
+
+    start_worker(job.id, work)
+    return {"job_id": job.id}
+
+
+@app.post("/mesh/open-bambu")
+def mesh_open_bambu(body: MeshOpenBambuRequest):
+    """Ouvre un STL/3MF/OBJ dans Bambu Studio (installé localement)."""
+    from .photo3d_bridge import open_in_bambu
+
+    target = Path(body.path).resolve()
+    root = (PROJECTS_ROOT / "_handoffs" / "3d").resolve()
+    tmp_root = Path(tempfile.gettempdir()).resolve()
+    ok = False
+    for allowed in (root, tmp_root):
+        try:
+            target.relative_to(allowed)
+            ok = True
+            break
+        except ValueError:
+            continue
+    if not ok:
+        raise HTTPException(403, "Chemin hors zone d’export 3D autorisée.")
+    try:
+        exe = open_in_bambu(target)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"ok": True, "bambu": exe, "path": str(target)}

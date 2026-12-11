@@ -674,6 +674,8 @@ export function VectorAtelier() {
     }
     setBusy(true);
     setStatus("Génération IA locale…");
+    const setJobProgress = useStudio.getState().setJobProgress;
+    setJobProgress(1, "génération");
     setAiPreview(null);
     try {
       const prefix = style.prefix ?? "clip art illustration of ";
@@ -689,6 +691,7 @@ export function VectorAtelier() {
         mode: "txt2img",
         strength: 0.7,
         modelId,
+        onProgress: (p) => setJobProgress(p.percent, p.phase),
       });
       setAiPreview(dataUrl);
       setStatus(
@@ -708,6 +711,7 @@ export function VectorAtelier() {
       setStatus(err instanceof Error ? err.message : "Génération IA échouée");
     } finally {
       setBusy(false);
+      setJobProgress(null);
     }
   };
 
@@ -1042,9 +1046,17 @@ export function VectorAtelier() {
           {panelTab === "generate" ? (
             <section className="panel-section panel-section--flush">
               <h2>Clipart & réaliste → SVG</h2>
+              <div className="engine-card">
+                <strong>Moteur · image Comfy (Flux / Qwen / Ideogram) → tracé local</strong>
+                <p className="field-hint">
+                  Pas de LoRA ni de plugins vectoriels pour l’instant : la qualité
+                  vient du modèle image + du style clipart + du tracé SVG. Les LoRA
+                  Wan (vidéo) ne s’appliquent pas ici.
+                </p>
+              </div>
               <p className="guide">
                 Galerie type CorelDRAW 90–2000, ou vecteur dense quasi-photo.
-                Moteur local (Comfy) puis tracé — sans cloud.
+                Tout reste local — sans cloud.
               </p>
               <div className="field">
                 <label htmlFor="aiPrompt">Motif / sujet</label>
@@ -1055,6 +1067,10 @@ export function VectorAtelier() {
                   onChange={(e) => setAiPrompt(e.target.value)}
                   placeholder="ex. renard géométrique, monogramme S…"
                 />
+                <p className="field-hint">
+                  Décrivez le motif clairement ; le style ci-dessous oriente le rendu
+                  avant vectorisation.
+                </p>
               </div>
               <div className="field">
                 <label htmlFor="aiStyle">Style clipart</label>
@@ -1089,7 +1105,7 @@ export function VectorAtelier() {
                 Maximum de détails (plus de couleurs & contours)
               </label>
               <div className="field">
-                <label htmlFor="vecModel">Modèle</label>
+                <label htmlFor="vecModel">Modèle image</label>
                 <select
                   id="vecModel"
                   value={modelId}
@@ -1104,8 +1120,12 @@ export function VectorAtelier() {
                     </option>
                   ))}
                 </select>
+                <p className="field-hint">
+                  Auto choisit le meilleur modèle Comfy disponible (souvent Flux3
+                  Klein). Aucun plugin SaaS.
+                </p>
               </div>
-              <WithHelp help="Génère une image locale puis la vectorise sur le plan.">
+              <WithHelp help="Génère une image locale via Comfy, puis la vectorise en SVG sur le plan.">
                 <button
                   type="button"
                   className="btn btn-primary btn-xl"

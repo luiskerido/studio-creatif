@@ -41,8 +41,9 @@
 
 .atelier-tabs {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   flex: 1;
+  align-items: center;
 }
 
 .tab {
@@ -345,6 +346,52 @@
   border-bottom: 1px solid var(--line);
 }
 
+.wan-panel__h3 {
+  margin: 16px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.wan-panel__status {
+  margin: 8px 0 12px;
+}
+
+.wan-panel__advanced {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-panel-2);
+}
+
+.wan-panel__advanced summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+}
+
+.wan-panel__advanced summary::-webkit-details-marker {
+  display: none;
+}
+
+.wan-panel__advanced summary::before {
+  content: "▸ ";
+  color: var(--accent);
+}
+
+.wan-panel__advanced[open] summary::before {
+  content: "▾ ";
+}
+
+.wan-panel__advanced .prompt-fields {
+  margin-top: 10px;
+}
+
 .panel-section h2 {
   margin: 0 0 10px;
   font-size: 12px;
@@ -357,8 +404,14 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin-bottom: 10px;
+}
+
+.field .chip-row {
+  margin-top: 0;
+  margin-bottom: 0;
+  flex: 0 0 auto;
 }
 
 .field label {
@@ -442,9 +495,48 @@
   color: var(--ink-muted);
 }
 
+.status-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
 .status strong {
   color: var(--ink);
   font-weight: 600;
+}
+
+.job-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 140px;
+  max-width: 280px;
+  flex: 1;
+}
+
+.job-progress-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--line) 80%, transparent);
+  overflow: hidden;
+}
+
+.job-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent, #e2a336);
+  transition: width 0.25s ease;
+}
+
+.job-progress-label {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink-muted);
 }
 
 .dot {
@@ -519,7 +611,7 @@
   color: var(--ink);
 }
 
-/* Pins d’aide sur les boutons */
+/* Pins d’aide sur les boutons — invisibles tant que le contrôle n’est pas survolé */
 .with-help {
   position: relative;
   display: inline-flex;
@@ -536,12 +628,13 @@
 
 .help-pin {
   position: absolute;
-  top: -3px;
-  right: -3px;
+  top: 2px;
+  right: 2px;
   z-index: 5;
   width: 12px;
   height: 12px;
-  opacity: 0.35;
+  opacity: 0;
+  pointer-events: none;
   transition: opacity 160ms ease;
 }
 
@@ -551,6 +644,7 @@
 .help-pin:focus,
 .help-pin:focus-visible {
   opacity: 0.9;
+  pointer-events: auto;
 }
 
 .help-pin__dot {
@@ -664,11 +758,11 @@
 .prompt-fields {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 10px;
 }
 
 .prompt-fields .field {
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 
 .prompt-fields .field input {
@@ -679,7 +773,80 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 4px;
+  margin-bottom: 4px;
+  position: relative;
+  z-index: 0;
+}
+
+.chip-row + .btn,
+.chip-row + .row,
+.prompt-fields + .btn {
+  margin-top: 10px;
+  position: relative;
+  z-index: 1;
+}
+
+.wan-source {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+  margin: 10px 0 14px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-panel-2);
+}
+
+.wan-source__thumb {
+  width: 72px;
+  height: 72px;
+  flex: 0 0 72px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-canvas) center / cover no-repeat;
+}
+
+.wan-source__thumb--empty {
+  display: grid;
+  place-items: center;
+  color: var(--ink-muted);
+  font-size: 11px;
+  text-align: center;
+  padding: 6px;
+  background-image: none;
+}
+
+.wan-source__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wan-source__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.engine-card {
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-app);
+}
+
+.engine-card strong {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+  margin-bottom: 4px;
 }
 
 .chip {

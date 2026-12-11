@@ -92,6 +92,9 @@ export interface ProjectState {
   strength: number;
   genMode: GenMode;
   generating: boolean;
+  /** Progression job lourd 0–100, ou null si inactif. */
+  jobProgress: number | null;
+  jobPhase: string;
   status: string;
   engineLabel: string;
   cuda: boolean;

@@ -65,6 +65,64 @@ export async function fetchModels(): Promise<{
   return res.json();
 }
 
+export type JobProgress = {
+  id: string;
+  kind: string;
+  status: "queued" | "running" | "done" | "error";
+  percent: number;
+  phase: string;
+  message: string;
+  error?: string | null;
+  meta?: Record<string, unknown> | null;
+  has_result?: boolean;
+};
+
+export type ProgressHandler = (p: {
+  percent: number;
+  phase: string;
+  message: string;
+}) => void;
+
+export async function fetchJob(jobId: string): Promise<JobProgress> {
+  const res = await fetch(`${API}/jobs/${jobId}`);
+  if (!res.ok) throw new Error("Suivi du job impossible");
+  return res.json();
+}
+
+export async function waitForJob(
+  jobId: string,
+  onProgress?: ProgressHandler,
+): Promise<JobProgress> {
+  for (;;) {
+    const st = await fetchJob(jobId);
+    onProgress?.({
+      percent: st.percent,
+      phase: st.phase,
+      message: st.message,
+    });
+    if (st.status === "done") return st;
+    if (st.status === "error") {
+      throw new Error(st.error || st.message || "Échec du job");
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+export async function fetchJobResultBlob(jobId: string): Promise<{
+  blob: Blob;
+  metaHeader: string | null;
+}> {
+  const res = await fetch(`${API}/jobs/${jobId}/result`);
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Résultat du job indisponible");
+  }
+  return {
+    blob: await res.blob(),
+    metaHeader: res.headers.get("X-Studio-Meta"),
+  };
+}
+
 export async function generateImage(params: {
   prompt: string;
   negativePrompt?: string;
@@ -76,6 +134,7 @@ export async function generateImage(params: {
   modelId?: string;
   initDataUrl?: string | null;
   maskDataUrl?: string | null;
+  onProgress?: ProgressHandler;
 }): Promise<{ dataUrl: string; meta: GenerationMeta | null }> {
   const form = new FormData();
   form.append("prompt", params.prompt);
@@ -94,6 +153,22 @@ export async function generateImage(params: {
   if (params.maskDataUrl) {
     const blob = await (await fetch(params.maskDataUrl)).blob();
     form.append("mask_image", blob, "mask.png");
+  }
+
+  // Préférer jobs async (barre de progression)
+  try {
+    const start = await fetch(`${API}/jobs/generate`, { method: "POST", body: form });
+    if (start.ok) {
+      const { job_id } = (await start.json()) as { job_id: string };
+      await waitForJob(job_id, params.onProgress);
+      const { blob, metaHeader } = await fetchJobResultBlob(job_id);
+      return {
+        dataUrl: await blobToDataUrl(blob),
+        meta: decodeMeta(metaHeader),
+      };
+    }
+  } catch {
+    /* repli sync */
   }
 
   const res = await fetch(`${API}/generate`, { method: "POST", body: form });
@@ -145,7 +220,30 @@ export async function transformImage(
 export async function upscaleImage(
   dataUrl: string,
   preferAi = true,
+  onProgress?: ProgressHandler,
 ): Promise<{ dataUrl: string; width?: number; height?: number; note?: string }> {
+  try {
+    const start = await fetch(`${API}/jobs/upscale`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image_b64: dataUrl, prefer_ai: preferAi }),
+    });
+    if (start.ok) {
+      const { job_id } = (await start.json()) as { job_id: string };
+      await waitForJob(job_id, onProgress);
+      const { blob, metaHeader } = await fetchJobResultBlob(job_id);
+      const meta = decodeMeta(metaHeader);
+      return {
+        dataUrl: await blobToDataUrl(blob),
+        width: meta?.width,
+        height: meta?.height,
+        note: typeof meta?.note === "string" ? meta.note : undefined,
+      };
+    }
+  } catch {
+    /* sync fallback */
+  }
+
   const res = await fetch(`${API}/upscale`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -377,6 +475,8 @@ export type WanStatus = {
   comfy: boolean;
   available: boolean;
   engine?: string | null;
+  engines?: string[];
+  loras?: string[];
   reason?: string | null;
   hint?: string;
   t2v: {
@@ -397,6 +497,15 @@ export async function fetchWanStatus(): Promise<WanStatus> {
   return res.json();
 }
 
+export async function fetchWanHistory(): Promise<
+  { name: string; path: string; size: number; mtime: number }[]
+> {
+  const res = await fetch(`${API}/video/wan/history`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.clips ?? [];
+}
+
 export async function generateWanVideo(params: {
   prompt: string;
   negative_prompt?: string;
@@ -407,21 +516,56 @@ export async function generateWanVideo(params: {
   length?: number;
   fps?: number;
   image_b64?: string | null;
+  engine_prefer?: string | null;
+  quality?: "fast" | "balanced" | "quality";
+  lora_name?: string;
+  lora_strength?: number;
+  onProgress?: ProgressHandler;
 }): Promise<{ blob: Blob; meta: Record<string, unknown> | null }> {
+  const body = {
+    prompt: params.prompt,
+    negative_prompt: params.negative_prompt ?? "",
+    mode: params.mode,
+    width: params.width ?? 832,
+    height: params.height ?? 480,
+    seed: params.seed ?? 0,
+    length: params.length ?? 33,
+    fps: params.fps ?? 16,
+    image_b64: params.image_b64 ?? null,
+    engine_prefer: params.engine_prefer ?? null,
+    quality: params.quality ?? "balanced",
+    lora_name: params.lora_name ?? "",
+    lora_strength: params.lora_strength ?? 0.8,
+  };
+
+  try {
+    const start = await fetch(`${API}/jobs/video/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (start.ok) {
+      const { job_id } = (await start.json()) as { job_id: string };
+      await waitForJob(job_id, params.onProgress);
+      const { blob, metaHeader } = await fetchJobResultBlob(job_id);
+      let meta: Record<string, unknown> | null = null;
+      if (metaHeader) {
+        try {
+          meta = JSON.parse(atob(metaHeader));
+        } catch {
+          meta = null;
+        }
+      }
+      return { blob, meta };
+    }
+  } catch {
+    /* repli sync */
+  }
+
   const res = await fetch(`${API}/video/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      prompt: params.prompt,
-      negative_prompt: params.negative_prompt ?? "",
-      mode: params.mode,
-      width: params.width ?? 832,
-      height: params.height ?? 480,
-      seed: params.seed ?? 0,
-      length: params.length ?? 33,
-      fps: params.fps ?? 16,
-      image_b64: params.image_b64 ?? null,
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const text = await res.text();
@@ -456,12 +600,26 @@ export async function exportHandoff(params: {
   return res.json();
 }
 
+export type MeshEngineId = "relief" | "triposr" | "hunyuan21" | "hunyuan";
+
 export type MeshStatus = {
   relief: boolean;
   triposr: boolean;
+  hunyuan21?: boolean;
+  hunyuan?: boolean;
+  bambu_available?: boolean;
+  bambu_studio?: string | null;
   cuda: boolean;
   gpu?: string | null;
   hint?: string;
+  photo3d?: {
+    available?: boolean;
+    root?: string | null;
+    engines?: Record<
+      string,
+      { label?: string; available?: boolean; reason?: string | null }
+    >;
+  };
 };
 
 export type MeshPreview = {
@@ -470,6 +628,15 @@ export type MeshPreview = {
   indices: number[];
   vertex_count: number;
   triangle_count: number;
+};
+
+export type MeshGenerateResult = {
+  meta: Record<string, unknown>;
+  preview: MeshPreview;
+  obj_b64: string;
+  stl_b64?: string;
+  threemf_b64?: string;
+  files?: Record<string, string>;
 };
 
 export async function list3dHandoffs(): Promise<{
@@ -488,30 +655,70 @@ export async function fetchMeshStatus(): Promise<MeshStatus> {
 }
 
 export async function generateMesh(params: {
-  image_b64: string;
-  engine: "relief" | "triposr";
+  image_b64?: string | null;
+  prompt?: string;
+  negative_prompt?: string;
+  mode?: "photo" | "prompt";
+  engine: MeshEngineId;
   grid?: number;
   depth?: number;
-}): Promise<{
-  meta: Record<string, unknown>;
-  preview: MeshPreview;
-  obj_b64: string;
-}> {
+  size_mm?: number;
+  printer?: string;
+  add_base?: boolean;
+  quality?: "standard" | "high";
+  onProgress?: ProgressHandler;
+}): Promise<MeshGenerateResult> {
+  const payload = {
+    image_b64: params.image_b64 ?? null,
+    prompt: params.prompt ?? "",
+    negative_prompt: params.negative_prompt ?? "",
+    mode: params.mode ?? (params.prompt ? "prompt" : "photo"),
+    engine: params.engine,
+    grid: params.grid ?? 96,
+    depth: params.depth ?? 0.45,
+    size_mm: params.size_mm ?? 80,
+    printer: params.printer ?? "bambu_x2d",
+    add_base: params.add_base ?? false,
+    quality: params.quality ?? "standard",
+  };
+  try {
+    const start = await fetch(`${API}/jobs/mesh/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (start.ok) {
+      const { job_id } = (await start.json()) as { job_id: string };
+      await waitForJob(job_id, params.onProgress);
+      const { blob } = await fetchJobResultBlob(job_id);
+      return JSON.parse(await blob.text()) as MeshGenerateResult;
+    }
+  } catch {
+    /* sync */
+  }
+
   const res = await fetch(`${API}/mesh/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      image_b64: params.image_b64,
-      engine: params.engine,
-      grid: params.grid ?? 96,
-      depth: params.depth ?? 0.45,
-    }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || "Génération mesh impossible");
   }
   return res.json();
+}
+
+export async function openMeshInBambu(path: string): Promise<void> {
+  const res = await fetch(`${API}/mesh/open-bambu`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Impossible d’ouvrir Bambu Studio");
+  }
 }
 
 export { API as STUDIO_API };

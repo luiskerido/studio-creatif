@@ -5,6 +5,8 @@ import {
   fetchMeshStatus,
   generateMesh,
   list3dHandoffs,
+  openMeshInBambu,
+  type MeshEngineId,
   type MeshPreview,
   type MeshStatus,
   type VideoHandoff,
@@ -16,15 +18,22 @@ type PanelTab = "media" | "mesh" | "export";
 
 const TABS: { id: PanelTab; label: string }[] = [
   { id: "media", label: "Médias" },
-  { id: "mesh", label: "Mesh" },
-  { id: "export", label: "Export" },
+  { id: "mesh", label: "Générer" },
+  { id: "export", label: "Bambu" },
 ];
+
+type GenMode = "photo" | "prompt";
+
+type LightPreset = "studio" | "doux" | "contraste";
 
 type ViewerState = {
   scene: THREE.Scene;
   renderer: THREE.WebGLRenderer;
   camera: THREE.PerspectiveCamera;
   mesh: THREE.Mesh | null;
+  keyLight: THREE.DirectionalLight;
+  fillLight: THREE.AmbientLight;
+  rimLight: THREE.DirectionalLight;
   frame: number;
   dragging: boolean;
   lastX: number;
@@ -40,24 +49,65 @@ export function ThreeDAtelier() {
   const [meshStatus, setMeshStatus] = useState<MeshStatus | null>(null);
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [sourceName, setSourceName] = useState("");
-  const [engine, setEngine] = useState<"relief" | "triposr">("relief");
+  const [genMode, setGenMode] = useState<GenMode>("photo");
+  const [prompt, setPrompt] = useState("");
+  const [engine, setEngine] = useState<MeshEngineId>("hunyuan21");
   const [grid, setGrid] = useState(96);
   const [depth, setDepth] = useState(0.45);
+  const [sizeMm, setSizeMm] = useState(80);
+  const [addBase, setAddBase] = useState(true);
+  const [quality, setQuality] = useState<"standard" | "high">("standard");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<MeshPreview | null>(null);
   const [objB64, setObjB64] = useState<string | null>(null);
+  const [exportFiles, setExportFiles] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
+  const [wireframe, setWireframe] = useState(false);
+  const [lightPreset, setLightPreset] = useState<LightPreset>("studio");
 
   const hostRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const viewerRef = useRef<ViewerState | null>(null);
+
+  const applyLights = useCallback((preset: LightPreset) => {
+    const state = viewerRef.current;
+    if (!state) return;
+    if (preset === "studio") {
+      state.keyLight.intensity = 1.15;
+      state.keyLight.position.set(2, 3, 2);
+      state.fillLight.intensity = 0.55;
+      state.rimLight.intensity = 0.35;
+      state.rimLight.position.set(-2, 1.5, -1.5);
+    } else if (preset === "doux") {
+      state.keyLight.intensity = 0.7;
+      state.keyLight.position.set(1.5, 2.5, 2);
+      state.fillLight.intensity = 0.85;
+      state.rimLight.intensity = 0.15;
+      state.rimLight.position.set(-1.5, 1, -1);
+    } else {
+      state.keyLight.intensity = 1.45;
+      state.keyLight.position.set(2.5, 2.2, 1.2);
+      state.fillLight.intensity = 0.28;
+      state.rimLight.intensity = 0.7;
+      state.rimLight.position.set(-2.2, 1.8, -2);
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
       const [h, m] = await Promise.all([list3dHandoffs(), fetchMeshStatus()]);
       setHandoffs(h.handoffs);
       setMeshStatus(m);
-      if (!m.triposr) setEngine((e) => (e === "triposr" ? "relief" : e));
+      setEngine((prev) => {
+        if (prev === "hunyuan21" && m.hunyuan21) return prev;
+        if (prev === "hunyuan" && m.hunyuan) return prev;
+        if (prev === "triposr" && m.triposr) return prev;
+        if (prev === "relief") return prev;
+        if (m.hunyuan21) return "hunyuan21";
+        if (m.hunyuan) return "hunyuan";
+        if (m.triposr) return "triposr";
+        return "relief";
+      });
     } catch {
       setHandoffs([]);
       setMeshStatus(null);
@@ -80,10 +130,14 @@ export function ThreeDAtelier() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     host.appendChild(renderer.domElement);
 
-    const light = new THREE.DirectionalLight(0xfff5e8, 1.15);
-    light.position.set(2, 3, 2);
-    scene.add(light);
-    scene.add(new THREE.AmbientLight(0x8899aa, 0.55));
+    const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.15);
+    keyLight.position.set(2, 3, 2);
+    scene.add(keyLight);
+    const fillLight = new THREE.AmbientLight(0x8899aa, 0.55);
+    scene.add(fillLight);
+    const rimLight = new THREE.DirectionalLight(0xa8c0ff, 0.35);
+    rimLight.position.set(-2, 1.5, -1.5);
+    scene.add(rimLight);
     const gridHelper = new THREE.GridHelper(3, 12, 0x2a3038, 0x1a1e24);
     gridHelper.position.y = -0.85;
     scene.add(gridHelper);
@@ -93,6 +147,9 @@ export function ThreeDAtelier() {
       renderer,
       camera,
       mesh: null,
+      keyLight,
+      fillLight,
+      rimLight,
       frame: 0,
       dragging: false,
       lastX: 0,
@@ -202,6 +259,7 @@ export function ThreeDAtelier() {
       roughness: 0.55,
       metalness: 0.08,
       side: THREE.DoubleSide,
+      wireframe: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
     state.scene.add(mesh);
@@ -209,6 +267,18 @@ export function ThreeDAtelier() {
     state.rotY = 0.55;
     state.rotX = 0.25;
   }, [preview]);
+
+  useEffect(() => {
+    applyLights(lightPreset);
+  }, [lightPreset, applyLights]);
+
+  useEffect(() => {
+    const mesh = viewerRef.current?.mesh;
+    if (!mesh) return;
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    mat.wireframe = wireframe;
+    mat.needsUpdate = true;
+  }, [wireframe, preview]);
 
   const loadSource = (dataUrl: string, name: string) => {
     setSourceUrl(dataUrl);
@@ -240,49 +310,100 @@ export function ThreeDAtelier() {
     loadSource(url, file.name.replace(/\.[^.]+$/, "") || "Import");
   };
 
+  const downloadB64 = (b64: string, filename: string, mime: string) => {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const runMesh = async () => {
-    if (!sourceUrl) {
-      setStatus("Choisissez une image source");
+    if (genMode === "photo" && !sourceUrl) {
+      setStatus("Chargez une photo ou passez en mode prompt");
+      return;
+    }
+    if (genMode === "prompt" && !prompt.trim()) {
+      setStatus("Décrivez l’objet à générer en 3D");
       return;
     }
     setBusy(true);
-    setStatus(engine === "triposr" ? "TripoSR… (GPU local)" : "Relief local…");
+    const labels: Record<MeshEngineId, string> = {
+      hunyuan21: "Hunyuan3D-2.1…",
+      hunyuan: "Hunyuan3D-2…",
+      triposr: "TripoSR…",
+      relief: "Relief local…",
+    };
+    setStatus(
+      genMode === "prompt"
+        ? `Prompt → image → ${labels[engine]}`
+        : labels[engine],
+    );
+    const setJobProgress = useStudio.getState().setJobProgress;
+    setJobProgress(3, "mesh");
     try {
       const r = await generateMesh({
-        image_b64: sourceUrl,
+        image_b64: genMode === "photo" ? sourceUrl : null,
+        prompt: genMode === "prompt" ? prompt.trim() : "",
+        mode: genMode,
         engine,
         grid,
         depth,
+        size_mm: sizeMm,
+        printer: "bambu_x2d",
+        add_base: addBase,
+        quality,
+        onProgress: (p) => setJobProgress(p.percent, p.message || p.phase),
       });
       setPreview(r.preview);
-      setObjB64(r.obj_b64);
+      setObjB64(r.obj_b64 || null);
+      setExportFiles(r.files || {});
       setNote(String(r.meta?.note || ""));
       setPanelTab("export");
+      const dims = (r.meta?.report as { dimensions_mm?: number[] } | undefined)
+        ?.dimensions_mm;
       setStatus(
-        r.meta?.note
-          ? String(r.meta.note)
-          : `Mesh prêt · ${r.preview.triangle_count} triangles`,
+        dims
+          ? `Mesh prêt · ${dims.join("×")} mm · export Bambu`
+          : r.meta?.note
+            ? String(r.meta.note)
+            : `Mesh prêt · ${r.preview.triangle_count} triangles`,
       );
     } catch (e) {
       setStatus(e instanceof Error ? e.message : "Échec mesh");
     } finally {
       setBusy(false);
+      setJobProgress(null);
     }
   };
 
   const downloadObj = () => {
     if (!objB64) return;
-    const bin = atob(objB64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const blob = new Blob([bytes], { type: "model/obj" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `studio-${engine}.obj`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadB64(objB64, `studio-${engine}.obj`, "model/obj");
     setStatus("OBJ téléchargé");
+  };
+
+  const openBambu = async (prefer: "stl" | "3mf" | "obj" = "stl") => {
+    const path =
+      exportFiles[prefer] ||
+      exportFiles.stl ||
+      exportFiles["3mf"] ||
+      exportFiles.obj;
+    if (!path) {
+      setStatus("Aucun fichier imprimable — générez d’abord un mesh");
+      return;
+    }
+    try {
+      await openMeshInBambu(path);
+      setStatus("Ouvert dans Bambu Studio — choisissez le profil X2D");
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : "Bambu Studio inaccessible");
+    }
   };
 
   return (
@@ -300,28 +421,64 @@ export function ThreeDAtelier() {
             Importer
           </button>
         </WithHelp>
-        <button
-          type="button"
-          className="tool"
-          disabled={!sourceUrl || busy}
-          onClick={() => void runMesh()}
-        >
-          <span className="glyph" aria-hidden>
-            ◇
-          </span>
-          Générer
-        </button>
-        <button
-          type="button"
-          className="tool"
-          disabled={!objB64}
-          onClick={downloadObj}
-        >
-          <span className="glyph" aria-hidden>
-            ↓
-          </span>
-          OBJ
-        </button>
+        <WithHelp help="Calcule le mesh avec le moteur choisi (Relief ou TripoSR).">
+          <button
+            type="button"
+            className="tool"
+            disabled={!sourceUrl || busy}
+            onClick={() => void runMesh()}
+          >
+            <span className="glyph" aria-hidden>
+              ◇
+            </span>
+            Générer
+          </button>
+        </WithHelp>
+        <WithHelp help="Télécharger le mesh au format OBJ (Blender, etc.).">
+          <button
+            type="button"
+            className="tool"
+            disabled={!objB64}
+            onClick={downloadObj}
+          >
+            <span className="glyph" aria-hidden>
+              ↓
+            </span>
+            OBJ
+          </button>
+        </WithHelp>
+        <WithHelp help="Afficher le maillage en fils de fer.">
+          <button
+            type="button"
+            className={`tool${wireframe ? " active" : ""}`}
+            disabled={!preview}
+            onClick={() => setWireframe((w) => !w)}
+          >
+            <span className="glyph" aria-hidden>
+              ▦
+            </span>
+            Filaire
+          </button>
+        </WithHelp>
+        <WithHelp help="Remettre la caméra / rotation d’origine.">
+          <button
+            type="button"
+            className="tool"
+            disabled={!preview}
+            onClick={() => {
+              const s = viewerRef.current;
+              if (!s) return;
+              s.rotY = 0.55;
+              s.rotX = 0.25;
+              setStatus("Vue réinitialisée");
+            }}
+          >
+            <span className="glyph" aria-hidden>
+              ↻
+            </span>
+            Vue
+          </button>
+        </WithHelp>
         <input
           ref={fileRef}
           type="file"
@@ -344,9 +501,16 @@ export function ThreeDAtelier() {
               : ""}
           </span>
           <span className="meta chrome-hints">
-            {meshStatus?.triposr ? "TripoSR prêt" : "Relief local"}
+            {meshStatus?.hunyuan21
+              ? "Hunyuan3D-2.1"
+              : meshStatus?.hunyuan
+                ? "Hunyuan3D-2"
+                : meshStatus?.triposr
+                  ? "TripoSR"
+                  : "Relief"}
+            {meshStatus?.bambu_available ? " · Bambu Studio" : ""}
             {meshStatus?.gpu ? ` · ${meshStatus.gpu}` : ""}
-            {" · glisser pour orbit"}
+            {" · orbit"}
           </span>
         </div>
         <div className="three-stage">
@@ -418,14 +582,81 @@ export function ThreeDAtelier() {
 
           {panelTab === "mesh" ? (
             <section className="panel-section panel-section--flush">
-              <h2>Moteur</h2>
+              <div className="engine-card">
+                <strong>
+                  {engine === "hunyuan21"
+                    ? "Hunyuan3D-2.1 (déjà sur ce PC)"
+                    : engine === "hunyuan"
+                      ? "Hunyuan3D-2"
+                      : engine === "triposr"
+                        ? "TripoSR"
+                        : "Relief luminance"}
+                </strong>
+                <p className="field-hint">
+                  {meshStatus?.hint ||
+                    "Photo ou prompt → volume local. Export STL/3MF pour Bambu X2D."}
+                </p>
+              </div>
+
+              <h3 className="wan-panel__h3">Source</h3>
+              <div className="chip-row" role="group" aria-label="Source">
+                <button
+                  type="button"
+                  className={`chip${genMode === "photo" ? " active" : ""}`}
+                  onClick={() => setGenMode("photo")}
+                >
+                  Depuis une photo
+                </button>
+                <button
+                  type="button"
+                  className={`chip${genMode === "prompt" ? " active" : ""}`}
+                  onClick={() => setGenMode("prompt")}
+                >
+                  Depuis un prompt
+                </button>
+              </div>
+              {genMode === "prompt" ? (
+                <div className="field" style={{ marginTop: 8 }}>
+                  <label htmlFor="meshPrompt">Description 3D</label>
+                  <textarea
+                    id="meshPrompt"
+                    rows={3}
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder="ex. figurine renard assis, style low-poly, socle plat"
+                  />
+                  <p className="field-hint">
+                    Studio génère d’abord une image (Flux/Comfy), puis Hunyuan
+                    la sculpte en volume — 100 % local.
+                  </p>
+                </div>
+              ) : (
+                <p className="field-hint" style={{ marginTop: 8 }}>
+                  Photo :{" "}
+                  {sourceName
+                    ? `« ${sourceName} »`
+                    : "importez via Médias ou le rail Importer"}
+                  . Sujet détouré = bien meilleur.
+                </p>
+              )}
+
+              <h3 className="wan-panel__h3">Moteur</h3>
               <div className="chip-row">
                 <button
                   type="button"
-                  className={`chip${engine === "relief" ? " active" : ""}`}
-                  onClick={() => setEngine("relief")}
+                  className={`chip${engine === "hunyuan21" ? " active" : ""}`}
+                  disabled={meshStatus != null && !meshStatus.hunyuan21}
+                  onClick={() => setEngine("hunyuan21")}
                 >
-                  Relief local
+                  Hunyuan 2.1
+                </button>
+                <button
+                  type="button"
+                  className={`chip${engine === "hunyuan" ? " active" : ""}`}
+                  disabled={meshStatus != null && !meshStatus.hunyuan}
+                  onClick={() => setEngine("hunyuan")}
+                >
+                  Hunyuan 2.0
                 </button>
                 <button
                   type="button"
@@ -435,11 +666,59 @@ export function ThreeDAtelier() {
                 >
                   TripoSR
                 </button>
+                <button
+                  type="button"
+                  className={`chip${engine === "relief" ? " active" : ""}`}
+                  onClick={() => setEngine("relief")}
+                >
+                  Relief
+                </button>
               </div>
-              <p className="guide" style={{ marginTop: 10 }}>
-                {meshStatus?.hint ||
-                  "Relief = hauteur depuis la luminance. TripoSR = vrai volume (optionnel)."}
-              </p>
+
+              {(engine === "hunyuan21" || engine === "hunyuan") && (
+                <>
+                  <div className="slider-row">
+                    <span>Taille</span>
+                    <input
+                      type="range"
+                      min={30}
+                      max={180}
+                      step={5}
+                      value={sizeMm}
+                      onChange={(e) => setSizeMm(Number(e.target.value))}
+                    />
+                    <span className="mono-val">{sizeMm} mm</span>
+                  </div>
+                  <p className="field-hint">
+                    Dimension max pour Bambu X2D (plateau 256×256×260).
+                  </p>
+                  <label className="vector-check" style={{ marginBottom: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={addBase}
+                      onChange={(e) => setAddBase(e.target.checked)}
+                    />
+                    Ajouter un socle plat (impression plus stable)
+                  </label>
+                  <div className="chip-row" role="group" aria-label="Qualité">
+                    <button
+                      type="button"
+                      className={`chip${quality === "standard" ? " active" : ""}`}
+                      onClick={() => setQuality("standard")}
+                    >
+                      Standard
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip${quality === "high" ? " active" : ""}`}
+                      onClick={() => setQuality("high")}
+                    >
+                      Haute
+                    </button>
+                  </div>
+                </>
+              )}
+
               {engine === "relief" ? (
                 <>
                   <div className="slider-row">
@@ -468,37 +747,105 @@ export function ThreeDAtelier() {
                   </div>
                 </>
               ) : null}
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ marginTop: 12 }}
-                disabled={!sourceUrl || busy}
-                onClick={() => void runMesh()}
-              >
-                {busy ? "Calcul…" : "Générer le mesh"}
-              </button>
+
+              <h3 className="wan-panel__h3">Éclairage aperçu</h3>
+              <div className="chip-row" role="group" aria-label="Éclairage">
+                {(
+                  [
+                    ["studio", "Studio"],
+                    ["doux", "Doux"],
+                    ["contraste", "Contraste"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`chip${lightPreset === id ? " active" : ""}`}
+                    onClick={() => setLightPreset(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <WithHelp help="Job local unique. Hunyuan utilise le venv Photo3D déjà installé (~quelques minutes).">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ marginTop: 12 }}
+                  disabled={
+                    busy ||
+                    (genMode === "photo" && !sourceUrl) ||
+                    (genMode === "prompt" && !prompt.trim())
+                  }
+                  onClick={() => void runMesh()}
+                >
+                  {busy ? "Génération…" : "Générer le mesh"}
+                </button>
+              </WithHelp>
             </section>
           ) : null}
 
           {panelTab === "export" ? (
             <section className="panel-section panel-section--flush">
-              <h2>Export</h2>
-              {objB64 ? (
+              <h2>Bambu Lab X2D</h2>
+              {exportFiles.stl || exportFiles["3mf"] || objB64 ? (
                 <>
-                  <p className="guide">{note || "Mesh prêt."}</p>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={downloadObj}
-                  >
-                    Télécharger OBJ
-                  </button>
-                  <p className="meta" style={{ marginTop: 12 }}>
-                    Compatible Blender / visionneuse 3D. Local only.
+                  <p className="guide">{note || "Mesh prêt pour impression."}</p>
+                  <div className="engine-card">
+                    <strong>Bambu Studio détecté</strong>
+                    <p className="field-hint">
+                      {meshStatus?.bambu_available
+                        ? "Ouvre le STL/3MF dans Bambu Studio, profil imprimante X2D, puis Slice."
+                        : "Installez Bambu Studio pour l’ouverture directe."}
+                    </p>
+                  </div>
+                  <WithHelp help="Lance Bambu Studio avec le fichier STL (recommandé pour X2D).">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!exportFiles.stl && !exportFiles["3mf"]}
+                      onClick={() => void openBambu("stl")}
+                    >
+                      Ouvrir dans Bambu Studio
+                    </button>
+                  </WithHelp>
+                  <div className="row" style={{ marginTop: 10, gap: 8 }}>
+                    {exportFiles.stl ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void openBambu("stl")}
+                      >
+                        STL → Bambu
+                      </button>
+                    ) : null}
+                    {exportFiles["3mf"] ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void openBambu("3mf")}
+                      >
+                        3MF → Bambu
+                      </button>
+                    ) : null}
+                    {objB64 ? (
+                      <button type="button" className="btn" onClick={downloadObj}>
+                        Télécharger OBJ
+                      </button>
+                    ) : null}
+                  </div>
+                  <p className="field-hint" style={{ marginTop: 12 }}>
+                    Dans Bambu Studio : Importer si besoin → imprimante{" "}
+                    <strong>Bambu Lab X2D</strong> → Slice → Imprimer. Fichiers
+                    aussi dans Documents/StudioCreatif/projects/_handoffs/3d/exports.
                   </p>
                 </>
               ) : (
-                <p className="guide">Générez un mesh d’abord.</p>
+                <p className="guide">
+                  Générez un mesh (photo ou prompt) pour obtenir STL/3MF
+                  imprimables.
+                </p>
               )}
             </section>
           ) : null}
