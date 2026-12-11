@@ -24,10 +24,10 @@ Ordre imposé par le réalisme machine (RTX 16 Go, local only).
 - **Pas** : logo parfait généré d’une phrase au niveau Illustrator
 
 ### 5.2 Atelier vidéo courte
-- [x] Timeline stills + aperçu lecture
-- [x] Import handoffs `_handoffs/video` + images
-- [x] Export MP4 local (ffmpeg)
-- [ ] Coupe fine / transitions
+- [x] Timeline stills + aperçu lecture (Ken Burns / fondus preview)
+- [x] Import handoffs `_handoffs/video` + images + bed audio
+- [x] Looks (cinéma, punchy, doux, clean) + titres
+- [x] Export MP4 premium local (ffmpeg : zoom/pan, xfade, titre, audio)
 - [ ] Image → clip IA open source local (quand VRAM le permet)
 
 ### 5.3 Atelier 3D

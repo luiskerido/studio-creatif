@@ -966,19 +966,19 @@
   accent-color: var(--accent);
 }
 
-.video-strip {
+.video-tracks {
   display: flex;
-  gap: 4px;
-  min-height: 52px;
+  gap: 6px;
+  min-height: 72px;
   overflow-x: auto;
 }
 
 .video-strip-clip {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-  min-width: 72px;
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  gap: 8px;
+  align-items: center;
+  min-width: 140px;
   padding: 6px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -993,6 +993,27 @@
   border-color: #6b5118;
   background: #2a210f;
   color: var(--accent);
+}
+
+.video-strip-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 4px;
+  background: #0b0c10 center/cover no-repeat;
+  border: 1px solid var(--line);
+}
+
+.video-strip-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.video-strip-meta strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .video-strip-empty {

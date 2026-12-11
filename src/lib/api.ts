@@ -318,11 +318,30 @@ export async function fetchHandoffImage(filePath: string): Promise<string> {
   return blobToDataUrl(await res.blob());
 }
 
+export type VideoClipPayload = {
+  image_b64: string;
+  duration: number;
+  effect?: "none" | "zoom-in" | "zoom-out" | "pan-left" | "pan-right";
+  transition?:
+    | "cut"
+    | "fade"
+    | "dissolve"
+    | "wipeleft"
+    | "slideright"
+    | "circlecrop"
+    | "pixelize";
+  transition_duration?: number;
+  title?: string;
+  title_pos?: "bottom" | "center" | "top";
+};
+
 export async function renderVideoClip(params: {
-  clips: { image_b64: string; duration: number }[];
+  clips: VideoClipPayload[];
   width?: number;
   height?: number;
   fps?: number;
+  audio_b64?: string | null;
+  audio_volume?: number;
 }): Promise<{ blob: Blob; meta: Record<string, unknown> | null }> {
   const res = await fetch(`${API}/video/render`, {
     method: "POST",
@@ -332,6 +351,8 @@ export async function renderVideoClip(params: {
       width: params.width ?? 1280,
       height: params.height ?? 720,
       fps: params.fps ?? 24,
+      audio_b64: params.audio_b64 ?? null,
+      audio_volume: params.audio_volume ?? 0.28,
     }),
   });
   if (!res.ok) {

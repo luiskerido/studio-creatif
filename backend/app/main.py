@@ -401,19 +401,28 @@ def handoff_file(path: str):
 
 class VideoClipIn(BaseModel):
     image_b64: str
-    duration: float = Field(2.5, ge=0.4, le=30)
+    duration: float = Field(2.5, ge=0.5, le=30)
+    effect: Literal["none", "zoom-in", "zoom-out", "pan-left", "pan-right"] = "none"
+    transition: Literal[
+        "cut", "fade", "dissolve", "wipeleft", "slideright", "circlecrop", "pixelize"
+    ] = "fade"
+    transition_duration: float = Field(0.45, ge=0, le=1.5)
+    title: str = ""
+    title_pos: Literal["bottom", "center", "top"] = "bottom"
 
 
 class VideoRenderRequest(BaseModel):
     clips: list[VideoClipIn]
     width: int = Field(1280, ge=320, le=1920)
-    height: int = Field(720, ge=240, le=1080)
+    height: int = Field(720, ge=180, le=1080)
     fps: int = Field(24, ge=12, le=60)
+    audio_b64: str | None = None
+    audio_volume: float = Field(0.28, ge=0, le=1)
 
 
 @app.post("/video/render")
 def video_render(body: VideoRenderRequest):
-    """Monte des stills en MP4 local (ffmpeg)."""
+    """Monte des stills en MP4 premium local (ffmpeg + effets)."""
     if not body.clips:
         raise HTTPException(400, "Ajoutez au moins un plan.")
     if not ffmpeg_available():
@@ -429,13 +438,30 @@ def video_render(body: VideoRenderRequest):
             raw = b64.b64decode(clip.image_b64.split(",")[-1])
             path = root / f"in_{i:03d}.png"
             path.write_bytes(raw)
-            frames.append({"path": path, "duration": clip.duration})
+            frames.append(
+                {
+                    "path": path,
+                    "duration": clip.duration,
+                    "effect": clip.effect,
+                    "transition": clip.transition,
+                    "transition_duration": clip.transition_duration,
+                    "title": clip.title[:80],
+                    "title_pos": clip.title_pos,
+                }
+            )
+        audio_path = None
+        if body.audio_b64:
+            audio_raw = b64.b64decode(body.audio_b64.split(",")[-1])
+            audio_path = root / "bed.audio"
+            audio_path.write_bytes(audio_raw)
         try:
             data, meta = render_slideshow(
                 frames,
                 width=body.width,
                 height=body.height,
                 fps=body.fps,
+                audio_path=audio_path,
+                audio_volume=body.audio_volume,
             )
         except Exception as exc:
             raise HTTPException(500, f"Rendu vidéo impossible: {exc}") from exc
